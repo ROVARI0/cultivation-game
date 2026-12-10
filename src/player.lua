@@ -1,0 +1,239 @@
+local Projection = require("src.world.projection")
+local Terrain = require("src.world.terrain")
+
+local Player = {}
+
+local WALK_SPEED = 130
+local MIN_JUMP_TIME = 0.36
+local JUMP_ARC = 0.82
+local FRAME_TRAVEL = 104 / 6
+local FRAME_COUNT = 6
+local FRAME_SIZE = 256
+local SPRITE_SCALE = 0.30
+
+local sharpenShader
+local SHARPEN_SOURCE = [[
+    vec4 premultipliedSample(Image sheet, vec2 uv)
+    {
+        vec4 sampleColor = Texel(sheet, uv);
+        return vec4(sampleColor.rgb * sampleColor.a, sampleColor.a);
+    }
+
+    vec4 effect(vec4 tint, Image sheet, vec2 uv, vec2 screenPosition)
+    {
+        vec2 dx = dFdx(uv);
+        vec2 dy = dFdy(uv);
+        vec2 quarterX = dx * 0.25;
+        vec2 quarterY = dy * 0.25;
+        vec4 subpixels = (
+            premultipliedSample(sheet, uv - quarterX - quarterY) +
+            premultipliedSample(sheet, uv - quarterX + quarterY) +
+            premultipliedSample(sheet, uv + quarterX - quarterY) +
+            premultipliedSample(sheet, uv + quarterX + quarterY)
+        ) * 0.25;
+        vec4 center = mix(premultipliedSample(sheet, uv), subpixels, 0.42);
+        vec4 around = (
+            premultipliedSample(sheet, uv - dx * 0.8) +
+            premultipliedSample(sheet, uv + dx * 0.8) +
+            premultipliedSample(sheet, uv - dy * 0.8) +
+            premultipliedSample(sheet, uv + dy * 0.8)
+        ) * 0.25;
+        vec4 sharp = center + (center - around) * 0.42;
+        float alpha = clamp(sharp.a, 0.0, 1.0);
+        vec3 rgb = clamp(sharp.rgb / max(alpha, 0.0001), 0.0, 1.0);
+        return vec4(rgb, alpha) * tint;
+    }
+]]
+
+local directions = {
+    up = {"north", 128, 246},
+    down = {"south", 128, 244},
+    left = {"west", 127, 243},
+    right = {"east", 129, 243},
+    ["top-left"] = {"north-west", 137, 242},
+    ["top-right"] = {"north-east", 119, 242},
+    ["bottom-left"] = {"south-west", 128, 242},
+    ["bottom-right"] = {"south-east", 128, 242},
+}
+
+local function loadClip(pose)
+    local path = "assets/characters/cultivators/walk-" .. pose[1] .. ".png"
+    local image = love.graphics.newImage(path)
+    image:setFilter("linear", "linear")
+
+    local width, height = image:getDimensions()
+    assert(width == FRAME_SIZE * FRAME_COUNT and height == FRAME_SIZE,
+        "Expected a 1536 x 256 walk strip: " .. path)
+
+    local frames = {}
+    for index = 0, FRAME_COUNT - 1 do
+        frames[index + 1] = love.graphics.newQuad(
+            index * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE, width, height
+        )
+    end
+
+    return {
+        image = image,
+        frames = frames,
+        footX = pose[2],
+        footY = pose[3],
+        idle = 1,
+    }
+end
+
+local function facing(dx, dy)
+    if math.abs(dx) <= math.abs(dy) * 0.4142 then
+        return dy < 0 and "up" or "down"
+    end
+    if math.abs(dy) <= math.abs(dx) * 0.4142 then
+        return dx < 0 and "left" or "right"
+    end
+
+    local vertical = dy < 0 and "top-" or "bottom-"
+    local horizontal = dx < 0 and "left" or "right"
+    return vertical .. horizontal
+end
+
+function Player.load(x, y, tile)
+    sharpenShader = sharpenShader or love.graphics.newShader(SHARPEN_SOURCE)
+    Player.clips = {}
+    for direction, pose in pairs(directions) do
+        Player.clips[direction] = loadClip(pose)
+    end
+
+    Player.tileX, Player.tileY = x, y
+    Player.gridX, Player.gridY = x, y
+    Player.elevation = tile.height
+    Player.x, Player.y = Projection.toWorld(x, y, Player.elevation)
+    Player.facing, Player.stride = "down", 0
+    Player.walking, Player.step = false, nil
+end
+
+local function startMotion(chunks, x, y, tx, ty, jumping)
+    local source = chunks:get(x, y)
+    if not Terrain.walkable(source) then return false end
+    if tx == x and ty == y then
+        if not jumping then return false end
+    elseif not Terrain.canStep(chunks, x, y, tx, ty) then
+        return false
+    end
+
+    local destination = chunks:get(tx, ty)
+    if not jumping and source.height ~= destination.height then
+        return false, "ledge"
+    end
+
+    local vx, vy = Projection.toWorld(tx - Player.gridX, ty - Player.gridY, 0)
+    local length = math.sqrt(vx * vx + vy * vy)
+    if length < 0.0001 and not jumping then return false end
+    if tx ~= x or ty ~= y then
+        local dx, dy = Projection.toWorld(tx - x, ty - y, 0)
+        Player.facing = facing(dx, dy)
+    end
+
+    local duration = length / WALK_SPEED
+    if jumping then duration = math.max(duration, MIN_JUMP_TIME) end
+    Player.tileX, Player.tileY = x, y
+    Player.step = {
+        tx = tx, ty = ty, startX = Player.gridX, startY = Player.gridY,
+        startZ = source.height, endZ = destination.height,
+        jumping = jumping, length = length, duration = duration, elapsed = 0,
+    }
+    return true
+end
+
+function Player.startStep(chunks, tx, ty, jumping)
+    if Player.step then return false end
+    return startMotion(chunks, Player.tileX, Player.tileY, tx, ty, jumping)
+end
+
+function Player.move(chunks, dx, dy, jumping)
+    local step = Player.step
+    if step and step.jumping then return false end
+    if step and not jumping and step.inputX == dx and step.inputY == dy then
+        return false
+    end
+
+    -- A grounded turn starts from the cell containing the feet.
+    -- The sprite keeps its current position while the step is redirected.
+    local x = math.floor(Player.gridX + 0.5)
+    local y = math.floor(Player.gridY + 0.5)
+    local moved, reason = startMotion(chunks, x, y, x + dx, y + dy, jumping)
+    if not moved and dx ~= 0 and dy ~= 0 then
+        -- Screen-axis keys request diagonals on the world grid. If a corner
+        -- blocks that diagonal, try each safe side without cutting across it.
+        local firstReason
+        moved, firstReason = startMotion(chunks, x, y, x + dx, y, jumping)
+        if not moved then
+            local secondReason
+            moved, secondReason = startMotion(chunks, x, y, x, y + dy, jumping)
+            reason = reason or firstReason or secondReason
+        end
+    end
+
+    if not moved then
+        if not step and (dx ~= 0 or dy ~= 0) then
+            local screenX, screenY = Projection.toWorld(dx, dy, 0)
+            Player.facing = facing(screenX, screenY)
+        end
+        return false, reason
+    end
+    Player.step.inputX, Player.step.inputY = dx, dy
+    return true
+end
+
+function Player.update(dt)
+    local step = Player.step
+    Player.walking = step ~= nil and not step.jumping
+    if not step then return end
+
+    local elapsed = math.min(step.duration, step.elapsed + dt)
+    local fraction = elapsed / step.duration
+    local travel = (elapsed - step.elapsed) / step.duration * step.length
+    step.elapsed = elapsed
+
+    local z = step.startZ + (step.endZ - step.startZ) * fraction
+    if step.jumping then z = z + 4 * JUMP_ARC * fraction * (1 - fraction) end
+
+    Player.gridX = step.startX + (step.tx - step.startX) * fraction
+    Player.gridY = step.startY + (step.ty - step.startY) * fraction
+    Player.elevation = z
+    Player.x, Player.y = Projection.toWorld(Player.gridX, Player.gridY, z)
+    if Player.walking then
+        Player.stride = (Player.stride + travel / FRAME_TRAVEL) % FRAME_COUNT
+    end
+
+    if elapsed == step.duration then
+        Player.tileX, Player.tileY = step.tx, step.ty
+        Player.step = nil
+    end
+end
+
+function Player.draw()
+    local clip = Player.clips[Player.facing]
+    local frame = Player.walking
+        and math.floor(Player.stride) + 1 or clip.idle
+
+    local shadowX, shadowY = Player.x, Player.y
+    local step = Player.step
+    if step and step.jumping then
+        local ground = step.elapsed < step.duration / 2 and step.startZ or step.endZ
+        shadowX, shadowY = Projection.toWorld(Player.gridX, Player.gridY, ground)
+    end
+    love.graphics.setColor(0.14, 0.22, 0.04, 0.13)
+    love.graphics.ellipse("fill", shadowX + 2, shadowY + 1, 13, 5)
+    love.graphics.setColor(0.14, 0.22, 0.04, 0.19)
+    love.graphics.ellipse("fill", shadowX + 1, shadowY, 9, 3)
+
+    love.graphics.setColor(1, 1, 1, 1)
+    local previousShader = love.graphics.getShader()
+    love.graphics.setShader(sharpenShader)
+    love.graphics.draw(
+        clip.image, clip.frames[frame],
+        Player.x, Player.y, 0,
+        SPRITE_SCALE, SPRITE_SCALE, clip.footX, clip.footY
+    )
+    love.graphics.setShader(previousShader)
+end
+
+return Player

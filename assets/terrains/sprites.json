@@ -1,0 +1,609 @@
+{
+  "tileWidth": 72,
+  "tileHeight": 36,
+  "elevationStep": 30,
+  "neighborBits": {
+    "n": 1,
+    "e": 2,
+    "s": 4,
+    "w": 8
+  },
+  "neighborOffsets": {
+    "n": [
+      0,
+      -1
+    ],
+    "e": [
+      1,
+      0
+    ],
+    "s": [
+      0,
+      1
+    ],
+    "w": [
+      -1,
+      0
+    ]
+  },
+  "shoreMasks": {
+    "grass": {
+      "0": "water/grass-shore-00.png",
+      "1": "water/grass-shore-01.png",
+      "2": "water/grass-shore-02.png",
+      "3": "water/grass-shore-03.png",
+      "4": "water/grass-shore-04.png",
+      "5": "water/grass-shore-05.png",
+      "6": "water/grass-shore-06.png",
+      "7": "water/grass-shore-07.png",
+      "8": "water/grass-shore-08.png",
+      "9": "water/grass-shore-09.png",
+      "10": "water/grass-shore-10.png",
+      "11": "water/grass-shore-11.png",
+      "12": "water/grass-shore-12.png",
+      "13": "water/grass-shore-13.png",
+      "14": "water/grass-shore-14.png",
+      "15": "water/grass-shore-15.png"
+    },
+    "sand": {
+      "0": "water/sand-shore-00.png",
+      "1": "water/sand-shore-01.png",
+      "2": "water/sand-shore-02.png",
+      "3": "water/sand-shore-03.png",
+      "4": "water/sand-shore-04.png",
+      "5": "water/sand-shore-05.png",
+      "6": "water/sand-shore-06.png",
+      "7": "water/sand-shore-07.png",
+      "8": "water/sand-shore-08.png",
+      "9": "water/sand-shore-09.png",
+      "10": "water/sand-shore-10.png",
+      "11": "water/sand-shore-11.png",
+      "12": "water/sand-shore-12.png",
+      "13": "water/sand-shore-13.png",
+      "14": "water/sand-shore-14.png",
+      "15": "water/sand-shore-15.png"
+    }
+  },
+  "sprites": {
+    "land/grass-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "land/grass-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "land/grass-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "land/sand-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "land/sand-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "land/sand-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18
+    },
+    "cliffs/grass-left.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "s"
+    },
+    "cliffs/grass-right.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "e"
+    },
+    "cliffs/grass-outer-corner.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edges": [
+        "s",
+        "e"
+      ]
+    },
+    "cliffs/sand-left.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "s"
+    },
+    "cliffs/sand-right.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "e"
+    },
+    "cliffs/sand-outer-corner.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edges": [
+        "s",
+        "e"
+      ]
+    },
+    "water/open-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "depthLevel": 1
+    },
+    "water/open-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "depthLevel": 2
+    },
+    "water/open-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "depthLevel": 3
+    },
+    "water/grass-shore-00.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 0,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 1,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 2,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 3,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-04.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 4,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-05.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 5,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-06.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 6,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-07.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 7,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-08.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 8,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-09.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 9,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-10.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 10,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-11.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 11,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-12.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 12,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-13.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 13,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-14.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 14,
+      "bankMaterial": "grass"
+    },
+    "water/grass-shore-15.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 15,
+      "bankMaterial": "grass"
+    },
+    "water/grass-diagonal-nw.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "nw"
+    },
+    "water/grass-diagonal-ne.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "ne"
+    },
+    "water/grass-diagonal-se.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "se"
+    },
+    "water/grass-diagonal-sw.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "sw"
+    },
+    "water/sand-shore-00.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 0,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 1,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 2,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 3,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-04.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 4,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-05.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 5,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-06.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 6,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-07.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 7,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-08.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 8,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-09.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 9,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-10.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 10,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-11.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 11,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-12.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 12,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-13.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 13,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-14.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 14,
+      "bankMaterial": "sand"
+    },
+    "water/sand-shore-15.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "landNeighborMask": 15,
+      "bankMaterial": "sand"
+    },
+    "water/sand-diagonal-nw.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "nw"
+    },
+    "water/sand-diagonal-ne.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "ne"
+    },
+    "water/sand-diagonal-se.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "se"
+    },
+    "water/sand-diagonal-sw.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "diagonalLandVertex": "sw"
+    },
+    "water/drop-left.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "s"
+    },
+    "water/drop-right.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "e"
+    },
+    "water/ripple-01.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "animationFrame": 1
+    },
+    "water/ripple-02.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "animationFrame": 2
+    },
+    "water/ripple-03.png": {
+      "width": 72,
+      "height": 36,
+      "originX": 36,
+      "originY": 18,
+      "animationFrame": 3
+    },
+    "cactus/mature-wide.png": {
+      "width": 335,
+      "height": 411,
+      "originX": 186.0,
+      "originY": 405,
+      "suggestedDrawHeight": 112,
+      "suggestedCollisionRadius": 10
+    },
+    "cactus/mature-tall.png": {
+      "width": 287,
+      "height": 348,
+      "originX": 142.0,
+      "originY": 342,
+      "suggestedDrawHeight": 96,
+      "suggestedCollisionRadius": 10
+    },
+    "cactus/medium-bloom.png": {
+      "width": 250,
+      "height": 349,
+      "originX": 147.5,
+      "originY": 343,
+      "suggestedDrawHeight": 82,
+      "suggestedCollisionRadius": 10
+    },
+    "cactus/young-double-flower.png": {
+      "width": 224,
+      "height": 289,
+      "originX": 90.0,
+      "originY": 284,
+      "suggestedDrawHeight": 65,
+      "suggestedCollisionRadius": 7
+    },
+    "cactus/young-single-flower.png": {
+      "width": 186,
+      "height": 261,
+      "originX": 58.0,
+      "originY": 255,
+      "suggestedDrawHeight": 62,
+      "suggestedCollisionRadius": 7
+    },
+    "cactus/seedling.png": {
+      "width": 148,
+      "height": 212,
+      "originX": 59.0,
+      "originY": 206,
+      "suggestedDrawHeight": 45,
+      "suggestedCollisionRadius": 7
+    },
+    "cliffs/grass-left-soil.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "s"
+    },
+    "cliffs/grass-right-soil.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "e"
+    },
+    "cliffs/sand-left-soil.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "s"
+    },
+    "cliffs/sand-right-soil.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18,
+      "edge": "e"
+    },
+    "cliffs/base-left.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18
+    },
+    "cliffs/base-right.png": {
+      "width": 72,
+      "height": 66,
+      "originX": 36,
+      "originY": 18
+    }
+  }
+}
