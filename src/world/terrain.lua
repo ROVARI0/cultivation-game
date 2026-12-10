@@ -9,6 +9,8 @@ Terrain.edges = {
     {x = -1, y = 0, bit = 8, name = "w"},
 }
 local edges = Terrain.edges
+local MAX_ASCENT = 2
+local MAX_DROP = 1
 
 function Terrain.shore(chunks, x, y)
     local mask, bank = 0, "grass"
@@ -31,7 +33,8 @@ function Terrain.canStep(chunks, x, y, tx, ty)
     if not Terrain.walkable(source) or not Terrain.walkable(destination) then return false end
 
     local dx, dy = math.abs(tx - x), math.abs(ty - y)
-    if math.abs(destination.height - source.height) > 1 then return false end
+    local change = destination.height - source.height
+    if change > MAX_ASCENT or change < -MAX_DROP then return false end
     if dx + dy == 1 then return true end
     if dx ~= 1 or dy ~= 1 then return false end
 

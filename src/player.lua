@@ -6,6 +6,9 @@ local Player = {}
 local WALK_SPEED = 130
 local MIN_JUMP_TIME = 0.36
 local JUMP_ARC = 0.82
+local TALL_JUMP_TIME = 0.50
+local TALL_JUMP_LIFT = 0.32
+local TALL_JUMP_CLEARANCE = 0.35
 local FRAME_TRAVEL = 104 / 6
 local FRAME_COUNT = 6
 local FRAME_SIZE = 256
@@ -52,7 +55,7 @@ local directions = {
     right = {"east", 129, 243},
     ["top-left"] = {"north-west", 137, 242},
     ["top-right"] = {"north-east", 119, 242},
-    ["bottom-left"] = {"south-west", 128, 242},
+    ["bottom-left"] = {"south-west", 128, 243},
     ["bottom-right"] = {"south-east", 128, 242},
 }
 
@@ -132,12 +135,14 @@ local function startMotion(chunks, x, y, tx, ty, jumping)
     end
 
     local duration = length / WALK_SPEED
-    if jumping then duration = math.max(duration, MIN_JUMP_TIME) end
+    local tallJump = jumping and destination.height - source.height == 2
+    if jumping then duration = math.max(duration, tallJump and TALL_JUMP_TIME or MIN_JUMP_TIME) end
     Player.tileX, Player.tileY = x, y
     Player.step = {
         tx = tx, ty = ty, startX = Player.gridX, startY = Player.gridY,
         startZ = source.height, endZ = destination.height,
-        jumping = jumping, length = length, duration = duration, elapsed = 0,
+        jumping = jumping, tallJump = tallJump,
+        length = length, duration = duration, elapsed = 0,
     }
     return true
 end
@@ -193,10 +198,23 @@ function Player.update(dt)
     step.elapsed = elapsed
 
     local z = step.startZ + (step.endZ - step.startZ) * fraction
-    if step.jumping then z = z + 4 * JUMP_ARC * fraction * (1 - fraction) end
+    local horizontal = fraction
+    if step.tallJump then
+        -- Rise above the rim before moving forward, even with the feet at the edge.
+        horizontal = math.max(0, (fraction - TALL_JUMP_LIFT) / (1 - TALL_JUMP_LIFT))
+        if fraction < TALL_JUMP_LIFT then
+            local lift = fraction / TALL_JUMP_LIFT
+            local height = step.endZ + TALL_JUMP_CLEARANCE - step.startZ
+            z = step.startZ + height * lift * (2 - lift)
+        else
+            z = step.endZ + TALL_JUMP_CLEARANCE * (1 - horizontal * horizontal)
+        end
+    elseif step.jumping then
+        z = z + 4 * JUMP_ARC * fraction * (1 - fraction)
+    end
 
-    Player.gridX = step.startX + (step.tx - step.startX) * fraction
-    Player.gridY = step.startY + (step.ty - step.startY) * fraction
+    Player.gridX = step.startX + (step.tx - step.startX) * horizontal
+    Player.gridY = step.startY + (step.ty - step.startY) * horizontal
     Player.elevation = z
     Player.x, Player.y = Projection.toWorld(Player.gridX, Player.gridY, z)
     if Player.walking then

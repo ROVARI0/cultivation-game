@@ -6,172 +6,131 @@ local Config = require("src.world.config")
 local Renderer = {}
 Renderer.__index = Renderer
 
-local halfWidth, halfHeight = Config.tileWidth / 2, Config.tileHeight / 2
-local elevationStep = Config.elevationStep
-local actorWidth, actorHeight = 112, 176
-local actorOriginX, actorOriginY = 56, 104
-local revealOpacity = 0.30
-local revealInTime, revealHoldTime, revealOutTime = 0.10, 0.15, 0.22
-local depthBias = 0.035
+local g = love.graphics
+local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
+local rise = Config.elevationStep
+local bias = 0.035
+local opacity, fadeIn, hold, fadeOut = 0.30, 0.10, 0.12, 0.22
+local frameScale = 0.30 -- Same sprite scale as Player.draw.
 
--- Probe the body in local sprite coordinates. The final mask still uses
--- the actual terrain and character pixels, including their alpha.
-local bodyProbes = {
-    {-7, -63}, {0, -66}, {7, -63},
-    {-12, -51}, {0, -50}, {12, -51},
-    {-9, -37}, {0, -34}, {9, -37},
-    {-6, -20}, {0, -18}, {6, -20},
-    {-4, -6}, {0, -3}, {4, -6},
+local names = {
+    up = "north", down = "south", left = "west", right = "east",
+    ["top-left"] = "north-west", ["top-right"] = "north-east",
+    ["bottom-left"] = "south-west", ["bottom-right"] = "south-east",
 }
 
-local compositeSource = [[
-    extern Image foregroundMask;
+-- A tall wall sprite can contain several blocks. Slice it along the
+-- projected elevation boundaries so each block can have its own opacity.
+local faceSource = [[
+    extern vec2 origin;
+    extern vec2 slope;
+    extern vec2 heightSlope;
+    extern float centerDepth;
+    extern float centerHeight;
+    extern vec2 levels;
+    extern float foregroundOnly;
 
-    vec4 effect(vec4 color, Image actor, vec2 uv, vec2 position)
-    {
-        return Texel(actor, uv) * (1.0 - Texel(foregroundMask, uv).a) * color;
+    vec4 effect(vec4 tint, Image tex, vec2 uv, vec2 pos) {
+        vec2 d = pos - origin;
+        if (foregroundOnly > 0.5 && centerDepth + dot(d, slope) <= 0.035) discard;
+        float z = centerHeight + dot(d, heightSlope);
+        if (z <= levels.x || z > levels.y) discard;
+        return Texel(tex, uv) * tint;
     }
 ]]
 
-local depthSource = [[
-    extern vec3 depthPlane;
+-- The world already includes the foreground. Insert the actor behind its
+-- actual premultiplied color and alpha without drawing that foreground twice.
+local actorSource = [[
+    extern Image foreground;
 
-    vec4 effect(vec4 color, Image terrain, vec2 uv, vec2 position)
-    {
-        if (dot(depthPlane.xy, position) + depthPlane.z <= 0.0) discard;
-        return Texel(terrain, uv) * color;
-    }
-]]
-
-local cutawaySource = [[
-    extern vec2 landingCenter;
-    extern vec2 halfTile;
-    extern vec3 relativeDepth;
-    extern vec2 feetCenter;
-    extern float protectFeet;
-    extern float strength;
-
-    vec4 effect(vec4 color, Image terrain, vec2 uv, vec2 position)
-    {
-        vec2 offset = position - landingCenter;
-        float diamond = abs(offset.x) / halfTile.x + abs(offset.y) / halfTile.y;
-        float inside = 1.0 - smoothstep(0.82, 1.01, diamond);
-        float nearer = step(0.035, dot(relativeDepth.xy, offset) + relativeDepth.z);
-        vec2 footOffset = (position - feetCenter) / vec2(10.0, 6.0);
-        float footClearance = mix(1.0, smoothstep(0.55, 1.0, length(footOffset)), protectFeet);
-
-        vec4 pixel = Texel(terrain, uv) * color;
-        pixel.a *= 1.0 - strength * inside * nearer * footClearance;
-        return pixel;
+    vec4 effect(vec4 tint, Image actor, vec2 uv, vec2 pos) {
+        vec4 a = Texel(actor, uv);
+        vec4 f = Texel(foreground, uv);
+        return vec4(a.rgb * (1.0 - f.a) + f.rgb * a.a, a.a) * tint;
     }
 ]]
 
 function Renderer.new()
     local atlas, sprites = Assets.load()
-    local actor = love.graphics.newCanvas(actorWidth, actorHeight, {dpiscale = 1})
-    local mask = love.graphics.newCanvas(actorWidth, actorHeight, {dpiscale = 1})
-    local composite = love.graphics.newShader(compositeSource)
-    composite:send("foregroundMask", mask)
-    local cutaway = love.graphics.newShader(cutawaySource)
-    cutaway:send("halfTile", {halfWidth, halfHeight})
+    local actor = g.newCanvas(128, 176, {dpiscale = 1})
+    local front = g.newCanvas(128, 176, {dpiscale = 1})
+    local composite = g.newShader(actorSource)
+    composite:send("foreground", front)
 
     return setmetatable({
-        sprites = sprites,
-        batch = love.graphics.newSpriteBatch(atlas, 16000, "dynamic"),
-        rows = {},
-        faces = {},
-        fades = {},
-        active = {},
-        blockers = {},
-        cutawayFaces = {},
-        cutaway = cutaway,
-        actorCanvas = actor,
-        foregroundMask = mask,
-        composite = composite,
-        depthShader = love.graphics.newShader(depthSource),
+        sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
+        actor = actor, front = front, composite = composite,
+        shader = g.newShader(faceSource), silhouettes = {},
+        cells = {}, rows = {}, active = {}, changes = {}, nearby = {},
     }, Renderer)
 end
 
-function Renderer:add(name, sx, sy)
-    local sprite = assert(self.sprites[name], name)
-    return self.batch:add(sprite.quad, sx, sy, 0, sprite.scale, sprite.scale,
-        sprite.originX, sprite.originY)
+function Renderer:add(name, cell)
+    local s = assert(self.sprites[name], name)
+    return self.batch:add(s.quad, cell.sx, cell.sy, 0, s.scale, s.scale, s.originX, s.originY)
 end
 
 function Renderer:addFace(cell, name, side, low)
-    local face = {
-        cell = cell,
-        side = side,
-        low = low,
-        index = self:add(name, cell.sx, cell.sy),
-        id = cell.x .. "," .. cell.y .. "," .. side,
-    }
-
-    -- For every pixel, its ray intersects this face at a grid depth of
-    -- depthX * worldX + depthY * worldY + depthOffset.
-    if side == "left" then
-        face.depthX, face.depthY, face.depthOffset = 1 / halfWidth, 0, 2 * cell.y + 1
-    elseif side == "right" then
-        face.depthX, face.depthY, face.depthOffset = -1 / halfWidth, 0, 2 * cell.x + 1
-    else
-        face.depthX, face.depthY, face.depthOffset = 0, 1 / halfHeight, cell.z * elevationStep / halfHeight
+    local a, b, depth = 0, 1 / hh, cell.x + cell.y
+    if side ~= "top" then
+        a = side == "left" and 1 / hw or -1 / hw
+        b, depth = 0, depth + 1
     end
 
-    face.left = cell.sx - (side == "right" and 0 or halfWidth)
-    face.right = cell.sx + (side == "left" and 0 or halfWidth)
-    face.top = cell.sy - (side == "top" and halfHeight or 0)
-    face.bottom = cell.sy + halfHeight + (low and (cell.z - low) * elevationStep or 0)
-
-    cell.faces[#cell.faces + 1] = face
-    self.faces[face.id] = face
+    cell.faces[#cell.faces + 1] = {
+        index = self:add(name, cell), side = side, low = low,
+        a = a, b = b, depth = depth,
+    }
 end
 
 function Renderer:prepare(chunks, left, top, right, bottom)
-    if self.revision == chunks.revision and left == self.left and top == self.top
-        and right == self.right and bottom == self.bottom then
-        return
-    end
+    if self.revision == chunks.revision and self.left == left and self.right == right
+        and self.top == top and self.bottom == bottom then return end
 
-    self.revision, self.left, self.top = chunks.revision, left, top
-    self.right, self.bottom = right, bottom
+    self.revision, self.left, self.right = chunks.revision, left, right
+    self.top, self.bottom = top, bottom
+    self.cells, self.rows, self.changes, self.nearby = {}, {}, {}, {}
     self.batch:clear()
-    self.rows, self.faces = {}, {}
 
     for row = left + top, right + bottom do
         local cells = {}
         self.rows[row] = cells
+
         for x = math.max(left, row - bottom), math.min(right, row - top) do
             local y = row - x
             local tile = chunks:get(x, y)
             if tile then
-                local z, material = tile.height, tile.material
+                local z, mat = tile.height, tile.material
                 local sx, sy = Projection.toWorld(x, y, z)
-                local cell = {x = x, y = y, z = z, sx = sx, sy = sy, tile = tile, faces = {}}
-                cells[#cells + 1] = cell
+                local c = {x=x, y=y, z=z, sx=sx, sy=sy, tile=tile, faces={}, id=x .. "," .. y}
+                cells[#cells + 1], self.cells[c.id] = c, c
 
-                if material == "water" then
+                if mat == "water" then
                     local mask, bank = Terrain.shore(chunks, x, y)
                     local name = mask > 0 and ("water/%s-shore-%02d"):format(bank, mask)
                         or ("water/open-%02d"):format(tile.variant)
-                    self:addFace(cell, name, "top")
+                    self:addFace(c, name, "top")
                 else
-                    local south, east = chunks:get(x, y + 1), chunks:get(x + 1, y)
+                    local south, east = chunks:get(x, y+1), chunks:get(x+1, y)
                     if south and south.height < z then
-                        self:addFace(cell, ("cliffs/%s-left-%d"):format(material, z - south.height),
+                        self:addFace(c, ("cliffs/%s-left-%d"):format(mat, z-south.height),
                             "left", south.height)
                     end
                     if east and east.height < z then
-                        self:addFace(cell, ("cliffs/%s-right-%d"):format(material, z - east.height),
+                        self:addFace(c, ("cliffs/%s-right-%d"):format(mat, z-east.height),
                             "right", east.height)
                     end
-                    local west, north = chunks:get(x - 1, y), chunks:get(x, y - 1)
+
+                    local west, north = chunks:get(x-1, y), chunks:get(x, y-1)
                     local rim = (west and west.height < z and 1 or 0)
                         + (north and north.height < z and 2 or 0)
-                    local ground = ("land/%s-%02d"):format(material, tile.variant)
-                    if rim > 0 then ground = ground .. "-rim-" .. rim end
-                    self:addFace(cell, ground, "top")
+                    local name = ("land/%s-%02d"):format(mat, tile.variant)
+                    if rim > 0 then name = name .. "-rim-" .. rim end
+                    self:addFace(c, name, "top")
+
                     if tile.cactus then
-                        cell.cactus = self:add("cactus/" .. tile.cactus, sx, sy)
+                        c.prop = self:add("cactus/" .. tile.cactus, c)
                     end
                 end
             end
@@ -179,316 +138,285 @@ function Renderer:prepare(chunks, left, top, right, bottom)
     end
 end
 
-local function drawOne(batch, index)
-    batch:setDrawRange(index, 1)
-    love.graphics.draw(batch)
-end
-
-local function faceDepth(face, x, y)
-    local cell = face.cell
-    local dx, dy = x - cell.sx, y - cell.sy
-    if face.side == "top" then
-        if math.abs(dx) / halfWidth + math.abs(dy) / halfHeight > 1 then return end
-    else
-        local sideX = face.side == "right" and dx or -dx
-        if sideX < 0 or sideX > halfWidth then return end
-        local edgeY = halfHeight * (1 - sideX / halfWidth)
-        if dy < edgeY or dy > edgeY + (cell.z - face.low) * elevationStep then return end
+-- Return depth and the elevation block owning this pixel.
+local function sample(c, f, x, y)
+    local dx, dy = x-c.sx, y-c.sy
+    if f.side == "top" then
+        if math.abs(dx)/hw + math.abs(dy)/hh > 1 then return end
+        return f.depth + dy/hh, c.z
     end
 
-    return face.depthX * x + face.depthY * y + face.depthOffset
+    local u = f.side == "left" and -dx or dx
+    if u < 0 or u > hw then return end
+    local drop = dy - hh * (1-u/hw)
+    if drop < 0 or drop >= (c.z-f.low)*rise then return end
+    return f.depth + f.a*dx, c.z-math.floor(drop/rise)
 end
 
-local function sameCell(cell, x, y)
-    return cell.x == x and cell.y == y
+local function support(c, p)
+    return (c.x == p.tileX and c.y == p.tileY)
+        or (p.step and c.x == p.step.tx and c.y == p.step.ty)
 end
 
-local function isSupport(cell, player)
-    local step = player.step
-    return sameCell(cell, player.tileX, player.tileY)
-        or (step and sameCell(cell, step.tx, step.ty))
+-- Cache samples from the opaque pixels of each directional animation frame.
+-- The samples select blocks. They never crop the visible fade.
+function Renderer:bodyPoints(p)
+    local dir = p.facing
+    local frames = self.silhouettes[dir]
+    local clip = p.clips[dir]
+
+    if not frames then
+        frames = {}
+        local data = love.image.newImageData(
+            "assets/characters/cultivators/walk-" .. names[dir] .. ".png"
+        )
+        for n, quad in ipairs(clip.frames) do
+            local ox, oy, w, h = quad:getViewport()
+            local points = {}
+            for y = 0, math.floor(h * frameScale)-1, 2 do
+                for x = 0, math.floor(w * frameScale)-1, 2 do
+                    local _, _, _, alpha = data:getPixel(
+                        ox+math.floor(x/frameScale), oy+math.floor(y/frameScale)
+                    )
+                    if alpha >= 0.4 then
+                        points[#points+1] = {x-clip.footX*frameScale, y-clip.footY*frameScale}
+                    end
+                end
+            end
+            frames[n] = points
+        end
+        data:release()
+        self.silhouettes[dir] = frames
+    end
+
+    return frames[p.walking and math.floor(p.stride)+1 or clip.idle]
 end
 
-local function markOverlap(marked, candidates, x, y, minimumDepth)
-    for _, point in ipairs(bodyProbes) do
-        local px, py = x + point[1], y + point[2]
-        local nearest, nextFace
-        local nearDepth, nextDepth = minimumDepth, minimumDepth
+local landingPoints = {}
+for y = -hh+1, hh-1, 3 do
+    local radius = hw*(1-math.abs(y)/hh)
+    for x = -radius+1, radius-1, 3 do
+        landingPoints[#landingPoints+1] = {x,y}
+    end
+end
 
-        for _, face in ipairs(candidates) do
-            local depth = faceDepth(face, px, py)
-            if depth and depth > nearDepth then
-                nextFace, nextDepth = nearest, nearDepth
-                nearest, nearDepth = face, depth
-            elseif depth and depth > nextDepth then
-                nextFace, nextDepth = face, depth
+local function selectBlocks(c, points, px, py, depth, depthSlope, hits)
+    for _, point in ipairs(points) do
+        local x, y = px+point[1], py+point[2]
+        for _, face in ipairs(c.faces) do
+            local d, level = sample(c, face, x, y)
+            if d and d > depth + point[2]*depthSlope + bias then
+                hits[level] = true
             end
         end
-
-        if nearest then marked[nearest.id] = true end
-        if nextFace then marked[nextFace.id] = true end
     end
 end
 
-local function destination(chunks, player, x, y, dx, dy)
-    local step = player.step
-    if step and step.jumping then
-        if step.tx ~= player.tileX or step.ty ~= player.tileY then
-            return step.tx, step.ty, chunks:get(step.tx, step.ty)
-        end
-    elseif Terrain.canStep(chunks, x, y, x + dx, y + dy) then
-        return x + dx, y + dy, chunks:get(x + dx, y + dy)
-    end
-end
-
-local function advanceLandingReveal(self, chunks, player, gx, gy, dx, dy, dt)
-    local lx, ly, landing = destination(chunks, player, gx, gy, dx, dy)
-    local step = player.step
+local function landing(chunks, p, dx, dy)
+    local gx, gy = math.floor(p.gridX+0.5), math.floor(p.gridY+0.5)
+    local x, y = gx+dx, gy+dy
     local current = chunks:get(gx, gy)
-    local from = step and step.jumping and step.startZ or (current and current.height)
-    local window = self.landingReveal
+    local from = current and current.height
 
-    self.landingMarker = nil
-    if landing and from and landing.height ~= from then
-        local x, y = Projection.toWorld(lx, ly, landing.height)
-        if not window or window.tx ~= lx or window.ty ~= ly then
-            window = {tx = lx, ty = ly, x = x, y = y, strength = 0}
-        end
-        window.strength = math.min(0.80, window.strength + dt * 8)
-        self.landingMarker = {x = x, y = y, strength = window.strength}
-    elseif window then
-        window.strength = math.max(0, window.strength - dt * 3.6)
-        if window.strength == 0 then window = nil end
+    if p.step and p.step.jumping then
+        x, y, from = p.step.tx, p.step.ty, p.step.startZ
+    elseif not Terrain.canStep(chunks, gx, gy, x, y) then
+        return
     end
 
-    self.landingReveal = window
-    if window then
-        window.footX = player.x
-        window.footY = player.y
+    local t = chunks:get(x, y)
+    if Terrain.walkable(t) and t.height ~= from then
+        local sx, sy = Projection.toWorld(x, y, t.height)
+        return {x=x, y=y, sx=sx, sy=sy, tile=t}
     end
 end
 
-local function overlapsLanding(face, window)
-    local x, y = window.x, window.y
-    return not sameCell(face.cell, window.tx, window.ty)
-        and face.left < x + halfWidth and face.right > x - halfWidth
-        and face.top < y + halfHeight and face.bottom > y - halfHeight
-        and face.cell.x + face.cell.y + 1 > window.tx + window.ty - 1 + depthBias
-end
+function Renderer:updateVisibility(chunks, p, dx, dy, dt)
+    local depth = p.gridX+p.gridY
+    local marker = landing(chunks, p, dx, dy)
+    self.marker, self.nearby, self.changes = marker, {}, {}
+    local points = self:bodyPoints(p)
 
-function Renderer:updateVisibility(chunks, player, dx, dy, dt)
-    local gx = math.floor(player.gridX + 0.5)
-    local gy = math.floor(player.gridY + 0.5)
-    advanceLandingReveal(self, chunks, player, gx, gy, dx, dy, dt)
+    for _, levels in pairs(self.active) do
+        for _, state in pairs(levels) do state.hit = false end
+    end
 
-    local window = self.landingReveal
-    local depth = player.gridX + player.gridY
-    local blockers, actorFaces, cutawayFaces, marked = {}, {}, {}, {}
-    local firstRow = math.floor(depth) - 6
-    local lastRow = math.ceil(depth + (Config.maxElevation * elevationStep + 80) / halfHeight) + 2
+    local first = math.floor(depth)-6
+    local last = math.ceil(depth+(Config.maxElevation*rise+128)/hh)+2
 
-    for row = firstRow, lastRow do
-        local cells = self.rows[row]
-        if cells then
-            for _, cell in ipairs(cells) do
-                if math.abs(cell.sx - player.x) <= Config.tileWidth * 2.5 then
-                    local supporting = isSupport(cell, player)
-                    local actorFace = not supporting and cell.tile.material ~= "water"
-                        and row + 1 > depth + depthBias
-                    for _, face in ipairs(cell.faces) do
-                        if actorFace and face.left <= player.x + 31 and face.right >= player.x - 31
-                            and face.top <= player.y + 6 and face.bottom >= player.y - 76 then
-                            blockers[#blockers + 1] = face
-                            actorFaces[#actorFaces + 1] = face
-                        end
-                        if window and cell.tile.material ~= "water" and overlapsLanding(face, window) then
-                            cutawayFaces[face] = supporting and 1 or 0
-                        end
+    for row = first, last do
+        for _, c in ipairs(self.rows[row] or {}) do
+            if math.abs(c.sx-p.x) <= hw*4 and c.tile.material ~= "water" then
+                self.nearby[#self.nearby+1] = c
+                if not support(c,p) then
+                    local hits = {}
+
+                    if c.z > p.elevation and row+1 > depth+bias
+                        and math.abs(c.sx-p.x) <= hw+36 and c.sy-hh <= p.y+4
+                        and c.sy+hh+c.z*rise >= p.y-78 then
+                        selectBlocks(c, points, p.x, p.y, depth, 0, hits)
                     end
-                    if cell.cactus and row > depth + depthBias
-                        and math.abs(cell.sx - player.x) <= 90
-                        and cell.sy >= player.y - 80 and cell.sy <= player.y + 108 then
-                        blockers[#blockers + 1] = {index = cell.cactus}
+
+                    if marker and c.z > marker.tile.height
+                        and math.abs(c.sx-marker.sx) < hw*2
+                        and c.sy-hh < marker.sy+hh
+                        and c.sy+hh+c.z*rise > marker.sy-hh then
+                        selectBlocks(c, landingPoints, marker.sx, marker.sy,
+                            marker.x+marker.y, 1/hh, hits)
+                    end
+
+                    for level in pairs(hits) do
+                        local levels = self.active[c.id] or {}
+                        self.active[c.id] = levels
+                        local state = levels[level] or {alpha=1}
+                        levels[level] = state
+                        state.hit, state.wait = true, hold
                     end
                 end
             end
         end
     end
 
-    self.blockers, self.cutawayFaces = blockers, cutawayFaces
-    markOverlap(marked, actorFaces, player.x, player.y, depth + depthBias)
-
-    -- Keep a short hold for each face so a diagonal crossing cannot toggle it
-    -- every time a probe slips across the edge of a tile.
-    for id in pairs(marked) do
-        local fade = self.fades[id] or {opacity = 1}
-        fade.hold = revealHoldTime
-        self.fades[id] = fade
-    end
-
-    self.active = {}
-    for id, fade in pairs(self.fades) do
-        local face = self.faces[id]
-        if face and not isSupport(face.cell, player) then
-            if not marked[id] then fade.hold = math.max(0, fade.hold - dt) end
-            local change = (1 - revealOpacity) * dt
-            if fade.hold > 0 then
-                fade.opacity = math.max(revealOpacity, fade.opacity - change / revealInTime)
-            else
-                fade.opacity = math.min(1, fade.opacity + change / revealOutTime)
-            end
-            if fade.opacity < 1 then
-                if not cutawayFaces[face] then self.active[#self.active + 1] = face end
-            elseif fade.hold == 0 then
-                self.fades[id] = nil
-            end
+    for id, levels in pairs(self.active) do
+        local c = self.cells[id]
+        if not c or support(c,p) then
+            self.active[id] = nil
         else
-            self.fades[id] = nil
+            for level, state in pairs(levels) do
+                if state.hit then
+                    state.alpha = math.max(opacity, state.alpha-dt*(1-opacity)/fadeIn)
+                elseif state.wait > 0 then
+                    state.wait = math.max(0, state.wait-dt)
+                else
+                    state.alpha = math.min(1, state.alpha+dt*(1-opacity)/fadeOut)
+                    if state.alpha >= 1 then levels[level] = nil end
+                end
+            end
+
+            if next(levels) then
+                self.changes[#self.changes+1] = c
+            else
+                self.active[id] = nil
+            end
         end
     end
-    for face in pairs(cutawayFaces) do self.active[#self.active + 1] = face end
-    table.sort(self.active, function(a, b) return a.index < b.index end)
+
+    table.sort(self.changes, function(a,b)
+        return a.faces[1].index < b.faces[1].index
+    end)
 end
 
 function Renderer:pick(x, y)
-    local firstRow = math.floor(y / halfHeight) - 1
-    local lastRow = math.ceil((y + Config.maxElevation * elevationStep) / halfHeight) + 1
-    local best, bestDepth
+    local m = self.marker
+    if m and math.abs(x-m.sx)/hw + math.abs(y-m.sy)/hh <= 0.58 then
+        return m.x, m.y, m.tile
+    end
 
-    for row = firstRow, lastRow do
-        local cells = self.rows[row]
-        if cells then
-            for _, cell in ipairs(cells) do
-                if math.abs(x - cell.sx) <= halfWidth then
-                    for _, face in ipairs(cell.faces) do
-                        local depth = faceDepth(face, x, y)
-                        local fade = self.fades[face.id]
-                        if depth and (not fade or fade.opacity >= 0.70)
-                            and (not best or depth > bestDepth
-                                or (depth == bestDepth and face.index > best.index)) then
-                            best, bestDepth = face, depth
-                        end
-                    end
+    local best, depth, index, side
+    for row = math.floor(y/hh)-1, math.ceil((y+Config.maxElevation*rise)/hh)+1 do
+        for _, c in ipairs(self.rows[row] or {}) do
+            for _, f in ipairs(c.faces) do
+                local d = sample(c,f,x,y)
+                if d and (not best or d > depth or (d == depth and f.index > index)) then
+                    best, depth, index, side = c, d, f.index, f.side
                 end
             end
         end
     end
 
-    if best and best.side == "top" then
-        local cell = best.cell
-        return cell.x, cell.y, cell.tile
+    if best and side == "top" then return best.x, best.y, best.tile end
+end
+
+function Renderer:range(first, count)
+    if count > 0 then
+        self.batch:setDrawRange(first, count)
+        g.draw(self.batch)
     end
 end
 
-function Renderer:beginCutaway()
-    local window, shader = self.landingReveal, self.cutaway
-    shader:send("landingCenter", {love.graphics.transformPoint(window.x, window.y)})
-    shader:send("feetCenter", {love.graphics.transformPoint(window.footX, window.footY)})
-    shader:send("strength", window.strength)
-end
+function Renderer:drawCell(c, p, foreground)
+    local levels = self.active[c.id]
+    local shader = self.shader
+    g.setShader(shader)
+    shader:send("origin", {g.transformPoint(c.sx,c.sy)})
+    shader:send("foregroundOnly", foreground and 1 or 0)
 
-function Renderer:drawTerrainFace(face)
-    local fade = self.fades[face.id]
-    love.graphics.setColor(1, 1, 1, fade and fade.opacity or 1)
-    local protectFeet = self.cutawayFaces[face]
-    if protectFeet then
-        local window, shader = self.landingReveal, self.cutaway
-        local a, b = face.depthX, face.depthY
-        local depthAtCenter = a * window.x + b * window.y + face.depthOffset
-        shader:send("relativeDepth", {a, b - 1 / halfHeight,
-            depthAtCenter - window.tx - window.ty})
-        shader:send("protectFeet", protectFeet)
-        love.graphics.setShader(shader)
+    for _, f in ipairs(c.faces) do
+        shader:send("slope", {f.a,f.b})
+        shader:send("centerDepth", f.depth-p.gridX-p.gridY)
+        shader:send("centerHeight", c.z+(f.depth-c.x-c.y)*hh/rise)
+        shader:send("heightSlope", {f.a*hh/rise,(f.b*hh-1)/rise})
+
+        local sliced = levels and f.side ~= "top" and c.z-f.low > 1
+        for level = sliced and f.low+1 or c.z, c.z do
+            local state = levels and levels[level]
+            local alpha = state and state.alpha or 1
+            g.setColor(1,1,1,alpha)
+            shader:send("levels", sliced and {level-1,level} or {-10000,10000})
+            self:range(f.index,1)
+        end
     end
-    drawOne(self.batch, face.index)
-    if protectFeet then love.graphics.setShader() end
-    love.graphics.setColor(1, 1, 1, 1)
+
+    g.setColor(1,1,1,1)
+    g.setShader()
 end
 
-function Renderer:drawTerrain()
-    local batch = self.batch
-    local count = batch:getCount()
+function Renderer:draw(p)
+    g.push("all")
+    g.setColor(1,1,1,1)
+    g.setBlendMode("alpha")
+
     local first = 1
-    if self.landingReveal then self:beginCutaway() end
-    love.graphics.setColor(1, 1, 1, 1)
-    for _, face in ipairs(self.active) do
-        if face.index > first then
-            batch:setDrawRange(first, face.index - first)
-            love.graphics.draw(batch)
-        end
-        self:drawTerrainFace(face)
-        first = face.index + 1
+    for _, c in ipairs(self.changes) do
+        self:range(first,c.faces[1].index-first)
+        self:drawCell(c,p,false)
+        first = c.faces[#c.faces].index+1
     end
-
-    if first <= count then
-        batch:setDrawRange(first, count - first + 1)
-        love.graphics.draw(batch)
-    end
-    batch:setDrawRange()
-end
-
-function Renderer:drawLedgeMarkers()
-    love.graphics.push("all")
-    love.graphics.setLineWidth(1.25)
-    local marker = self.landingMarker
-    if marker then
-        local x, y = marker.x, marker.y
-        local width, height = halfWidth * 0.58, halfHeight * 0.58
-        love.graphics.setColor(1, 0.94, 0.70, marker.strength * 0.75)
-        love.graphics.polygon("line", x, y - height, x + width, y,
-            x, y + height, x - width, y)
-    end
-    love.graphics.pop()
-end
-
-function Renderer:drawForegroundMask(player, left, top)
-    local threshold = player.gridX + player.gridY + depthBias
-    -- Max alpha keeps overlapping masks from darkening the actor twice.
-    love.graphics.setBlendMode("lighten", "premultiplied")
-    for _, blocker in ipairs(self.blockers) do
-        if blocker.cell then
-            local fade = self.fades[blocker.id]
-            love.graphics.setColor(1, 1, 1, fade and fade.opacity or 1)
-            love.graphics.setShader(self.depthShader)
-            local a, b = blocker.depthX, blocker.depthY
-            self.depthShader:send("depthPlane", {a, b, a * left + b * top + blocker.depthOffset - threshold})
-        else
-            love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.setShader()
-        end
-        drawOne(self.batch, blocker.index)
-    end
+    self:range(first,self.batch:getCount()-first+1)
     self.batch:setDrawRange()
-end
 
-function Renderer:draw(player)
-    self:drawTerrain()
-    self:drawLedgeMarkers()
+    local previous = g.getCanvas()
+    local left, top = math.floor(p.x)-64, math.floor(p.y)-110
+    g.push("all")
+    g.setCanvas(self.actor)
+    g.clear(0,0,0,0)
+    g.origin()
+    g.translate(-left,-top)
+    p.draw()
 
-    local previousCanvas = love.graphics.getCanvas()
-    local left = math.floor(player.x) - actorOriginX
-    local top = math.floor(player.y) - actorOriginY
+    g.setCanvas(self.front)
+    g.clear(0,0,0,0)
+    for _, c in ipairs(self.nearby) do
+        if not support(c,p) and c.z > p.elevation
+            and c.x+c.y+1 > p.gridX+p.gridY+bias
+            and math.abs(c.sx-p.x) <= hw+64 and c.sy-hh <= top+176
+            and c.sy+hh+c.z*rise >= top then
+            self:drawCell(c,p,true)
+        end
+        if c.prop and c.x+c.y > p.gridX+p.gridY+bias then
+            self:range(c.prop,1)
+        end
+    end
 
-    love.graphics.push("all")
-    love.graphics.setCanvas(self.actorCanvas)
-    love.graphics.clear(0, 0, 0, 0)
-    love.graphics.origin()
-    love.graphics.translate(-left, -top)
-    love.graphics.setBlendMode("alpha")
-    player.draw()
+    self.batch:setDrawRange()
+    g.setCanvas(previous)
+    g.pop()
 
-    love.graphics.setCanvas(self.foregroundMask)
-    love.graphics.clear(0, 0, 0, 0)
-    self:drawForegroundMask(player, left, top)
-    love.graphics.setCanvas(previousCanvas)
-    love.graphics.pop()
+    g.setBlendMode("alpha","premultiplied")
+    g.setShader(self.composite)
+    g.draw(self.actor,left,top)
+    g.setShader()
 
-    love.graphics.push("all")
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.setBlendMode("alpha", "premultiplied")
-    love.graphics.setShader(self.composite)
-    love.graphics.draw(self.actorCanvas, left, top)
-    love.graphics.pop()
+    local m = self.marker
+    if m then
+        local w,h = hw*0.58,hh*0.58
+        g.setBlendMode("alpha")
+        g.setColor(1,0.94,0.70,0.6)
+        g.setLineWidth(1.25)
+        g.polygon("line",m.sx,m.sy-h,m.sx+w,m.sy,m.sx,m.sy+h,m.sx-w,m.sy)
+    end
+
+    g.pop()
 end
 
 return Renderer

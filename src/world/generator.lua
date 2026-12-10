@@ -47,10 +47,10 @@ function Generator.sample(seed, x, y)
     local detail = love.math.noise(sx + x * 0.095, sy + y * 0.095)
     local broad = love.math.noise(sx + x * 0.036, sy - y * 0.036)
     local moisture = love.math.noise(sx - 47 + x * 0.024, sy + 19 + y * 0.024)
-    local dx, dy = (x - 31.5) / 10, (y - 15) / 7
+    local dx, dy = (x - 31.5) / 8, (y - 15) / 5.5
     local basin = dx * dx + dy * dy + (detail - 0.5) * 0.6
     local fromClearing = math.max(math.abs(x - 31.5) - 14, math.abs(y - 15) - 10, 0)
-    local lake = math.min(basin, moisture * 3 + math.max(0, 0.9 - fromClearing * 0.08))
+    local lake = math.min(basin, moisture * 9 + math.max(0, 0.9 - fromClearing * 0.08))
     if lake < 1 then
         return {material = "water", height = 0, variant = lake < 0.72 and 2 or 1}
     end
