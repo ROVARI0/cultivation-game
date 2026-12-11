@@ -8,7 +8,6 @@ local cactusPlacement = {
     {"medium-bloom", 147.5, 343, 82},
     {"young-double-flower", 90, 284, 65},
     {"young-single-flower", 58, 255, 62},
-    {"seedling", 59, 206, 45},
 }
 
 function Assets.load()
@@ -44,6 +43,18 @@ function Assets.load()
         local width, height = texture:getDimensions()
         local px, py = reserve(path, width, height, originX, originY, heightHint)
         love.graphics.draw(texture, px, py)
+    end
+
+    local function addTree(name)
+        local path = "trees/tree-" .. name
+        local texture = image(path)
+        local scale = 0.20
+        local width, height = texture:getDimensions()
+        local px, py = reserve(path, math.ceil(width * scale), math.ceil(height * scale),
+            192 * scale, 544 * scale)
+        texture:setFilter("linear", "linear")
+        love.graphics.draw(texture, px, py, 0, scale, scale)
+        texture:release()
     end
 
     local straightAlpha = love.graphics.newShader([[
@@ -144,6 +155,7 @@ function Assets.load()
     for _, cactus in ipairs(cactusPlacement) do
         add("cactus/" .. cactus[1], cactus[2], cactus[3], cactus[4])
     end
+    for _, name in ipairs({"small", "medium", "tall"}) do addTree(name) end
     rimShader:release()
     straightAlpha:release()
     love.graphics.setCanvas()

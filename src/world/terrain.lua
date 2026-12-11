@@ -25,7 +25,7 @@ function Terrain.shore(chunks, x, y)
 end
 
 function Terrain.walkable(tile)
-    return tile and tile.material ~= "water" and not tile.cactus
+    return tile and tile.material ~= "water" and not tile.cactus and not tile.tree
 end
 
 function Terrain.canStep(chunks, x, y, tx, ty)

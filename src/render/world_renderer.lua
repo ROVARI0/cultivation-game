@@ -124,6 +124,8 @@ function Renderer:prepare(chunks, left, top, right, bottom)
 
                     if tile.cactus then
                         c.prop = self:add("cactus/" .. tile.cactus, c)
+                    elseif tile.tree then
+                        c.prop = self:add("trees/tree-" .. tile.tree, c)
                     end
                 end
             end

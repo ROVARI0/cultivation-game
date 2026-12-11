@@ -3,7 +3,7 @@ local bit = require("bit")
 local Generator = {}
 local cacti = {
     "mature-wide", "mature-tall", "medium-bloom",
-    "young-double-flower", "young-single-flower", "seedling",
+    "young-double-flower", "young-single-flower",
 }
 
 local CACTUS_REGION_SIZE = 16
@@ -55,7 +55,7 @@ local function starterTerraceHeight(x, y)
     end
 end
 
-function Generator.sample(seed, x, y)
+local function sampleTerrain(seed, x, y)
     local variant = hash(seed, x, y, 1) % 3 + 1
 
     -- Leave a clear starter ledge for the first jump.
@@ -92,6 +92,52 @@ function Generator.sample(seed, x, y)
         cactus = sampleCactus(seed, x, y)
     end
     return {material = material, height = height, variant = variant, cactus = cactus}
+end
+
+local treeNeighbors = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+
+local function sampleTree(seed, x, y, tile)
+    -- Leave the starter terraces, jump approach, and pond access clear.
+    if x >= -2 and x <= 40 and y >= 9 and y <= 31 then return end
+
+    local offset = (seed % 997) * 0.37
+    local patch = love.math.noise(offset + x * 0.048, offset + y * 0.048)
+    local rank = hash(seed, x, y, 523)
+    if patch < 0.45 or (patch < 0.55 and rank % 100 >= 20) then return end
+
+    -- Choose local minima in world coordinates to keep trunks apart.
+    for dy = -1, 1 do
+        for dx = -1, 1 do
+            if dx ~= 0 or dy ~= 0 then
+                local other = hash(seed, x + dx, y + dy, 523)
+                if other < rank or (other == rank and (dy < 0 or (dy == 0 and dx < 0))) then
+                    return
+                end
+            end
+        end
+    end
+
+    local levelGrass, shore = 0, false
+    for _, offset in ipairs(treeNeighbors) do
+        local neighbor = sampleTerrain(seed, x + offset[1], y + offset[2])
+        if neighbor.material == "grass" and neighbor.height == tile.height then
+            levelGrass = levelGrass + 1
+        elseif neighbor.material == "water" then
+            shore = true
+        end
+    end
+    if levelGrass < 2 or (shore and hash(seed, x, y, 541) % 4 ~= 0) then return end
+
+    local typeRoll = hash(seed, x, y, 557) % 100
+    if patch < 0.55 or typeRoll < 22 then return "small" end
+    if patch > 0.62 and typeRoll >= 70 then return "tall" end
+    return "medium"
+end
+
+function Generator.sample(seed, x, y)
+    local tile = sampleTerrain(seed, x, y)
+    if tile.material == "grass" then tile.tree = sampleTree(seed, x, y, tile) end
+    return tile
 end
 
 return Generator

@@ -51,6 +51,30 @@ local function notify(text)
     message, messageTime = text, 2
 end
 
+local function findSavedTile()
+    local x, y = state.x, state.y
+    local tile = assert(chunks:get(x, y))
+    if not tile.tree then return tile end
+
+    -- A save from before trees were added can land on a new trunk.
+    local neighbors = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+    local size = Config.chunkSize
+    for _, offset in ipairs(neighbors) do
+        local nx, ny = x + offset[1], y + offset[2]
+        chunks:request(math.floor(nx / size), math.floor(ny / size))
+    end
+    while chunks:hasRequest() do chunks:generate(size, 0.02) end
+
+    for _, offset in ipairs(neighbors) do
+        local nx, ny = x + offset[1], y + offset[2]
+        local neighbor = chunks:get(nx, ny)
+        if Terrain.walkable(neighbor) and neighbor.height == tile.height then
+            state.x, state.y = nx, ny
+            return neighbor
+        end
+    end
+end
+
 function Game.load()
     love.graphics.setBackgroundColor(0.16, 0.23, 0.20)
     state = Save.load()
@@ -61,7 +85,7 @@ function Game.load()
     chunks:request(cx, cy)
     while chunks:hasRequest() do chunks:generate(size, 0.02) end
 
-    local tile = assert(chunks:get(state.x, state.y))
+    local tile = findSavedTile()
     assert(Terrain.walkable(tile), "Saved spawn tile is blocked")
     Player.load(state.x, state.y, tile)
 
