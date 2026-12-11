@@ -10,9 +10,18 @@ local TALL_JUMP_TIME = 0.50
 local TALL_JUMP_LIFT = 0.32
 local TALL_JUMP_CLEARANCE = 0.35
 local FRAME_TRAVEL = 104 / 6
-local FRAME_COUNT = 6
+local WALK_FRAME_COUNT = 6
+local IDLE_FRAME_COUNT = 8
+local IDLE_FPS = 8
+local IDLE_LOOP_TIME = IDLE_FRAME_COUNT / IDLE_FPS
+local BLINK_FRAME = 6
+local BLINK_HOLD = 0.25
+local BLINK_CYCLE = 3
+local BLINK_START = BLINK_CYCLE - IDLE_LOOP_TIME + (BLINK_FRAME - 1) / IDLE_FPS
+local IDLE_FOOT_Y = 243
 local FRAME_SIZE = 256
 local SPRITE_SCALE = 0.30
+local CHARACTER_DIR = "assets/characters/cultivators/"
 
 local sharpenShader
 local SHARPEN_SOURCE = [[
@@ -27,8 +36,9 @@ local SHARPEN_SOURCE = [[
         vec2 dx = dFdx(uv);
         vec2 dy = dFdy(uv);
         vec2 quarterX = dx * 0.25;
+        vec4 subpixels = vec4(0.0);
         vec2 quarterY = dy * 0.25;
-        vec4 subpixels = (
+        subpixels = (
             premultipliedSample(sheet, uv - quarterX - quarterY) +
             premultipliedSample(sheet, uv - quarterX + quarterY) +
             premultipliedSample(sheet, uv + quarterX - quarterY) +
@@ -59,17 +69,17 @@ local directions = {
     ["bottom-right"] = {"south-east", 128, 242},
 }
 
-local function loadClip(pose)
-    local path = "assets/characters/cultivators/walk-" .. pose[1] .. ".png"
+local function loadClip(kind, pose, frameCount, footY)
+    local path = CHARACTER_DIR .. kind .. "/" .. kind .. "-" .. pose[1] .. ".png"
     local image = love.graphics.newImage(path)
     image:setFilter("linear", "linear")
 
     local width, height = image:getDimensions()
-    assert(width == FRAME_SIZE * FRAME_COUNT and height == FRAME_SIZE,
-        "Expected a 1536 x 256 walk strip: " .. path)
+    assert(width == FRAME_SIZE * frameCount and height == FRAME_SIZE,
+        ("Expected a %d x %d strip: %s"):format(FRAME_SIZE * frameCount, FRAME_SIZE, path))
 
     local frames = {}
-    for index = 0, FRAME_COUNT - 1 do
+    for index = 0, frameCount - 1 do
         frames[index + 1] = love.graphics.newQuad(
             index * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE, width, height
         )
@@ -77,10 +87,11 @@ local function loadClip(pose)
 
     return {
         image = image,
+        path = path,
         frames = frames,
         footX = pose[2],
-        footY = pose[3],
-        idle = 1,
+        footY = footY,
+        scale = SPRITE_SCALE,
     }
 end
 
@@ -99,9 +110,12 @@ end
 
 function Player.load(x, y, tile)
     sharpenShader = sharpenShader or love.graphics.newShader(SHARPEN_SOURCE)
-    Player.clips = {}
+    Player.clips, Player.idleClips = {}, {}
     for direction, pose in pairs(directions) do
-        Player.clips[direction] = loadClip(pose)
+        Player.clips[direction] = loadClip("walk", pose, WALK_FRAME_COUNT, pose[3])
+        local idle = loadClip("idle", pose, IDLE_FRAME_COUNT, IDLE_FOOT_Y)
+        idle.hasBlink = pose[1]:sub(1, 5) ~= "north"
+        Player.idleClips[direction] = idle
     end
 
     Player.tileX, Player.tileY = x, y
@@ -109,6 +123,7 @@ function Player.load(x, y, tile)
     Player.elevation = tile.height
     Player.x, Player.y = Projection.toWorld(x, y, Player.elevation)
     Player.facing, Player.stride = "down", 0
+    Player.idleFacing, Player.idleTime = nil, 0
     Player.walking, Player.step = false, nil
 end
 
@@ -190,7 +205,17 @@ end
 function Player.update(dt)
     local step = Player.step
     Player.walking = step ~= nil and not step.jumping
-    if not step then return end
+    if not step then
+        if Player.idleFacing == Player.facing then
+            local clip = Player.idleClips[Player.facing]
+            local duration = clip.hasBlink and BLINK_CYCLE or IDLE_LOOP_TIME
+            Player.idleTime = (Player.idleTime + dt) % duration
+        else
+            Player.idleFacing, Player.idleTime = Player.facing, 0
+        end
+        return
+    end
+    Player.idleFacing, Player.idleTime = nil, 0
 
     local elapsed = math.min(step.duration, step.elapsed + dt)
     local fraction = elapsed / step.duration
@@ -218,7 +243,7 @@ function Player.update(dt)
     Player.elevation = z
     Player.x, Player.y = Projection.toWorld(Player.gridX, Player.gridY, z)
     if Player.walking then
-        Player.stride = (Player.stride + travel / FRAME_TRAVEL) % FRAME_COUNT
+        Player.stride = (Player.stride + travel / FRAME_TRAVEL) % WALK_FRAME_COUNT
     end
 
     if elapsed == step.duration then
@@ -227,10 +252,29 @@ function Player.update(dt)
     end
 end
 
+function Player.animationFrame()
+    local step = Player.step
+    if step then
+        local frame = step.jumping and 1 or math.floor(Player.stride) + 1
+        return Player.clips[Player.facing], frame
+    end
+    local clip = Player.idleClips[Player.facing]
+    local time = Player.idleTime
+
+    if clip.hasBlink and time >= BLINK_START and time < BLINK_START + BLINK_HOLD then
+        return clip, BLINK_FRAME
+    end
+
+    local frame = math.floor((time % IDLE_LOOP_TIME) * IDLE_FPS) + 1
+    if clip.hasBlink and frame == BLINK_FRAME then
+        -- Use the adjacent open-eye pose when a blink is not scheduled.
+        frame = BLINK_FRAME + 1
+    end
+    return clip, frame
+end
+
 function Player.draw()
-    local clip = Player.clips[Player.facing]
-    local frame = Player.walking
-        and math.floor(Player.stride) + 1 or clip.idle
+    local clip, frame = Player.animationFrame()
 
     local shadowX, shadowY = Player.x, Player.y
     local step = Player.step
@@ -249,7 +293,7 @@ function Player.draw()
     love.graphics.draw(
         clip.image, clip.frames[frame],
         Player.x, Player.y, 0,
-        SPRITE_SCALE, SPRITE_SCALE, clip.footX, clip.footY
+        clip.scale, clip.scale, clip.footX, clip.footY
     )
     love.graphics.setShader(previousShader)
 end

@@ -11,13 +11,6 @@ local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
 local rise = Config.elevationStep
 local bias = 0.035
 local opacity, fadeIn, hold, fadeOut = 0.30, 0.10, 0.12, 0.22
-local frameScale = 0.30 -- Same sprite scale as Player.draw.
-
-local names = {
-    up = "north", down = "south", left = "west", right = "east",
-    ["top-left"] = "north-west", ["top-right"] = "north-east",
-    ["bottom-left"] = "south-west", ["bottom-right"] = "south-east",
-}
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
@@ -161,35 +154,33 @@ end
 -- Cache samples from the opaque pixels of each directional animation frame.
 -- The samples select blocks. They never crop the visible fade.
 function Renderer:bodyPoints(p)
-    local dir = p.facing
-    local frames = self.silhouettes[dir]
-    local clip = p.clips[dir]
+    local clip, frame = p.animationFrame()
+    local frames = self.silhouettes[clip]
+    local scale = clip.scale
 
     if not frames then
         frames = {}
-        local data = love.image.newImageData(
-            "assets/characters/cultivators/walk-" .. names[dir] .. ".png"
-        )
+        local data = love.image.newImageData(clip.path)
         for n, quad in ipairs(clip.frames) do
             local ox, oy, w, h = quad:getViewport()
             local points = {}
-            for y = 0, math.floor(h * frameScale)-1, 2 do
-                for x = 0, math.floor(w * frameScale)-1, 2 do
+            for y = 0, math.floor(h * scale)-1, 2 do
+                for x = 0, math.floor(w * scale)-1, 2 do
                     local _, _, _, alpha = data:getPixel(
-                        ox+math.floor(x/frameScale), oy+math.floor(y/frameScale)
+                        ox+math.floor(x/scale), oy+math.floor(y/scale)
                     )
                     if alpha >= 0.4 then
-                        points[#points+1] = {x-clip.footX*frameScale, y-clip.footY*frameScale}
+                        points[#points+1] = {x-clip.footX*scale, y-clip.footY*scale}
                     end
                 end
             end
             frames[n] = points
         end
         data:release()
-        self.silhouettes[dir] = frames
+        self.silhouettes[clip] = frames
     end
 
-    return frames[p.walking and math.floor(p.stride)+1 or clip.idle]
+    return frames[frame]
 end
 
 local landingPoints = {}
@@ -406,15 +397,6 @@ function Renderer:draw(p)
     g.setShader(self.composite)
     g.draw(self.actor,left,top)
     g.setShader()
-
-    local m = self.marker
-    if m then
-        local w,h = hw*0.58,hh*0.58
-        g.setBlendMode("alpha")
-        g.setColor(1,0.94,0.70,0.6)
-        g.setLineWidth(1.25)
-        g.polygon("line",m.sx,m.sy-h,m.sx+w,m.sy,m.sx,m.sy+h,m.sx-w,m.sy)
-    end
 
     g.pop()
 end
