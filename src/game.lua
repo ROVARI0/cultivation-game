@@ -161,7 +161,14 @@ end
 function Game.update(dt)
     local step = math.min(dt, 0.05)
     local dx, dy = drive()
+    local startedMotion = Player.step
     Player.update(step)
+    local landedUpward = startedMotion and startedMotion.jumping
+        and startedMotion.endZ > startedMotion.startZ and not Player.step
+    if landedUpward then
+        renderer:pressLandingTile(Player.tileX, Player.tileY)
+    end
+    renderer:updateLandingTiles(Player, step, startedMotion ~= nil and not landedUpward)
     jumpBuffer = math.max(0, jumpBuffer - dt)
     local lookX, lookY = Projection.toWorld(dx, dy, 0)
 

@@ -4,11 +4,12 @@ local Terrain = require("src.world.terrain")
 local Player = {}
 
 local WALK_SPEED = 130
-local MIN_JUMP_TIME = 0.36
+local JUMP_TIME = 0.40
 local JUMP_ARC = 0.82
 local TALL_JUMP_TIME = 0.50
 local TALL_JUMP_LIFT = 0.32
 local TALL_JUMP_CLEARANCE = 0.35
+
 local FRAME_TRAVEL = 104 / 6
 local WALK_FRAME_COUNT = 6
 local IDLE_FRAME_COUNT = 8
@@ -17,10 +18,12 @@ local IDLE_LOOP_TIME = IDLE_FRAME_COUNT / IDLE_FPS
 local BLINK_FRAME = 6
 local BLINK_HOLD = 0.25
 local BLINK_CYCLE = 3
-local BLINK_START = BLINK_CYCLE - IDLE_LOOP_TIME + (BLINK_FRAME - 1) / IDLE_FPS
+local BLINK_START = BLINK_CYCLE - IDLE_LOOP_TIME
+    + (BLINK_FRAME - 1) / IDLE_FPS
+
 local IDLE_FOOT_Y = 243
 local FRAME_SIZE = 256
-local SPRITE_SCALE = 0.26
+local SPRITE_SCALE = 0.29
 local CHARACTER_DIR = "assets/characters/cultivators/"
 
 local sharpenShader
@@ -36,14 +39,15 @@ local SHARPEN_SOURCE = [[
         vec2 dx = dFdx(uv);
         vec2 dy = dFdy(uv);
         vec2 quarterX = dx * 0.25;
-        vec4 subpixels = vec4(0.0);
         vec2 quarterY = dy * 0.25;
-        subpixels = (
+
+        vec4 subpixels = (
             premultipliedSample(sheet, uv - quarterX - quarterY) +
             premultipliedSample(sheet, uv - quarterX + quarterY) +
             premultipliedSample(sheet, uv + quarterX - quarterY) +
             premultipliedSample(sheet, uv + quarterX + quarterY)
         ) * 0.25;
+
         vec4 center = mix(premultipliedSample(sheet, uv), subpixels, 0.42);
         vec4 around = (
             premultipliedSample(sheet, uv - dx * 0.8) +
@@ -51,6 +55,7 @@ local SHARPEN_SOURCE = [[
             premultipliedSample(sheet, uv - dy * 0.8) +
             premultipliedSample(sheet, uv + dy * 0.8)
         ) * 0.25;
+
         vec4 sharp = center + (center - around) * 0.42;
         float alpha = clamp(sharp.a, 0.0, 1.0);
         vec3 rgb = clamp(sharp.rgb / max(alpha, 0.0001), 0.0, 1.0);
@@ -75,13 +80,19 @@ local function loadClip(kind, pose, frameCount, footY)
     image:setFilter("linear", "linear")
 
     local width, height = image:getDimensions()
-    assert(width == FRAME_SIZE * frameCount and height == FRAME_SIZE,
-        ("Expected a %d x %d strip: %s"):format(FRAME_SIZE * frameCount, FRAME_SIZE, path))
+    assert(
+        width == FRAME_SIZE * frameCount and height == FRAME_SIZE,
+        ("Expected a %d x %d strip: %s"):format(
+            FRAME_SIZE * frameCount, FRAME_SIZE, path
+        )
+    )
 
     local frames = {}
     for index = 0, frameCount - 1 do
         frames[index + 1] = love.graphics.newQuad(
-            index * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE, width, height
+            index * FRAME_SIZE, 0,
+            FRAME_SIZE, FRAME_SIZE,
+            width, height
         )
     end
 
@@ -99,6 +110,7 @@ local function facing(dx, dy)
     if math.abs(dx) <= math.abs(dy) * 0.4142 then
         return dy < 0 and "up" or "down"
     end
+
     if math.abs(dy) <= math.abs(dx) * 0.4142 then
         return dx < 0 and "left" or "right"
     end
@@ -111,8 +123,10 @@ end
 function Player.load(x, y, tile)
     sharpenShader = sharpenShader or love.graphics.newShader(SHARPEN_SOURCE)
     Player.clips, Player.idleClips = {}, {}
+
     for direction, pose in pairs(directions) do
         Player.clips[direction] = loadClip("walk", pose, WALK_FRAME_COUNT, pose[3])
+
         local idle = loadClip("idle", pose, IDLE_FRAME_COUNT, IDLE_FOOT_Y)
         idle.hasBlink = pose[1]:sub(1, 5) ~= "north"
         Player.idleClips[direction] = idle
@@ -122,6 +136,7 @@ function Player.load(x, y, tile)
     Player.gridX, Player.gridY = x, y
     Player.elevation = tile.height
     Player.x, Player.y = Projection.toWorld(x, y, Player.elevation)
+
     Player.facing, Player.stride = "down", 0
     Player.idleFacing, Player.idleTime = nil, 0
     Player.walking, Player.step = false, nil
@@ -130,7 +145,9 @@ end
 local function startMotion(chunks, x, y, tx, ty, jumping)
     local source = chunks:get(x, y)
     if not Terrain.walkable(source) then return false end
-    if tx == x and ty == y then
+
+    local sameTile = tx == x and ty == y
+    if sameTile then
         if not jumping then return false end
     elseif not Terrain.canStep(chunks, x, y, tx, ty) then
         return false
@@ -141,24 +158,47 @@ local function startMotion(chunks, x, y, tx, ty, jumping)
         return false, "ledge"
     end
 
-    local vx, vy = Projection.toWorld(tx - Player.gridX, ty - Player.gridY, 0)
+    -- tx/ty identify the landing tile for gameplay. endX/endY identify
+    -- where the feet land, which can be off-center for a stationary hop.
+    local endX, endY = tx, ty
+    if sameTile then
+        endX, endY = Player.gridX, Player.gridY
+    end
+
+    local vx, vy = Projection.toWorld(
+        endX - Player.gridX, endY - Player.gridY, 0
+    )
     local length = math.sqrt(vx * vx + vy * vy)
     if length < 0.0001 and not jumping then return false end
-    if tx ~= x or ty ~= y then
+
+    if not sameTile then
         local dx, dy = Projection.toWorld(tx - x, ty - y, 0)
         Player.facing = facing(dx, dy)
     end
 
-    local duration = length / WALK_SPEED
     local tallJump = jumping and math.abs(destination.height - source.height) == 2
-    if jumping then duration = math.max(duration, tallJump and TALL_JUMP_TIME or MIN_JUMP_TIME) end
+    local duration = length / WALK_SPEED
+    if jumping then
+        duration = tallJump and TALL_JUMP_TIME or JUMP_TIME
+    end
+
     Player.tileX, Player.tileY = x, y
     Player.step = {
-        tx = tx, ty = ty, startX = Player.gridX, startY = Player.gridY,
-        startZ = source.height, endZ = destination.height,
-        jumping = jumping, tallJump = tallJump,
-        length = length, duration = duration, elapsed = 0,
+        tx = tx,
+        ty = ty,
+        startX = Player.gridX,
+        startY = Player.gridY,
+        endX = endX,
+        endY = endY,
+        startZ = source.height,
+        endZ = destination.height,
+        jumping = jumping,
+        tallJump = tallJump,
+        length = length,
+        duration = duration,
+        elapsed = 0,
     }
+
     return true
 end
 
@@ -171,7 +211,6 @@ function Player.stopWalk()
     local step = Player.step
     if not step or step.jumping then return end
 
-    -- Commit to the tile under the feet without snapping the visual position.
     Player.tileX = math.floor(Player.gridX + 0.5)
     Player.tileY = math.floor(Player.gridY + 0.5)
     Player.step = nil
@@ -181,6 +220,7 @@ end
 function Player.move(chunks, dx, dy, jumping)
     local step = Player.step
     if step and step.jumping then return false end
+
     if step then
         if step.inputX ~= dx or step.inputY ~= dy then
             Player.stopWalk()
@@ -190,19 +230,19 @@ function Player.move(chunks, dx, dy, jumping)
         end
     end
 
-    -- A grounded turn starts from the cell containing the feet.
-    -- The sprite keeps its current position while the step is redirected.
     local x = math.floor(Player.gridX + 0.5)
     local y = math.floor(Player.gridY + 0.5)
     local moved, reason = startMotion(chunks, x, y, x + dx, y + dy, jumping)
-    if not moved and dx ~= 0 and dy ~= 0 then
-        -- Screen-axis keys request diagonals on the world grid. If a corner
-        -- blocks that diagonal, try each safe side without cutting across it.
+
+    -- Allow walking along an obstructed corner. At a valid ledge, stay
+    -- facing the requested direction so Space can take the intended jump.
+    if not moved and reason ~= "ledge" and dx ~= 0 and dy ~= 0 and not jumping then
         local firstReason
-        moved, firstReason = startMotion(chunks, x, y, x + dx, y, jumping)
+        moved, firstReason = startMotion(chunks, x, y, x + dx, y, false)
+
         if not moved then
             local secondReason
-            moved, secondReason = startMotion(chunks, x, y, x, y + dy, jumping)
+            moved, secondReason = startMotion(chunks, x, y, x, y + dy, false)
             reason = reason or firstReason or secondReason
         end
     end
@@ -214,6 +254,7 @@ function Player.move(chunks, dx, dy, jumping)
         end
         return false, reason
     end
+
     Player.step.inputX, Player.step.inputY = dx, dy
     return true
 end
@@ -221,6 +262,7 @@ end
 function Player.update(dt)
     local step = Player.step
     Player.walking = step ~= nil and not step.jumping
+
     if not step then
         if Player.idleFacing == Player.facing then
             local clip = Player.idleClips[Player.facing]
@@ -231,6 +273,7 @@ function Player.update(dt)
         end
         return
     end
+
     Player.idleFacing, Player.idleTime = nil, 0
 
     local elapsed = math.min(step.duration, step.elapsed + dt)
@@ -240,13 +283,15 @@ function Player.update(dt)
 
     local z = step.startZ + (step.endZ - step.startZ) * fraction
     local horizontal = fraction
+
     if step.tallJump then
-        -- A climb lifts before crossing the rim. A drop follows the same arc in reverse.
         local descending = step.endZ < step.startZ
         local progress = descending and 1 - fraction or fraction
         local low = math.min(step.startZ, step.endZ)
         local high = math.max(step.startZ, step.endZ)
-        local crossing = math.max(0, (progress - TALL_JUMP_LIFT) / (1 - TALL_JUMP_LIFT))
+        local crossing = math.max(
+            0, (progress - TALL_JUMP_LIFT) / (1 - TALL_JUMP_LIFT)
+        )
 
         if progress < TALL_JUMP_LIFT then
             local lift = progress / TALL_JUMP_LIFT
@@ -254,15 +299,18 @@ function Player.update(dt)
         else
             z = high + TALL_JUMP_CLEARANCE * (1 - crossing * crossing)
         end
-        horizontal = descending and 1 - crossing or crossing
+
+        local glide = crossing * crossing * (3 - 2 * crossing)
+        horizontal = descending and 1 - glide or glide
     elseif step.jumping then
         z = z + 4 * JUMP_ARC * fraction * (1 - fraction)
     end
 
-    Player.gridX = step.startX + (step.tx - step.startX) * horizontal
-    Player.gridY = step.startY + (step.ty - step.startY) * horizontal
+    Player.gridX = step.startX + (step.endX - step.startX) * horizontal
+    Player.gridY = step.startY + (step.endY - step.startY) * horizontal
     Player.elevation = z
     Player.x, Player.y = Projection.toWorld(Player.gridX, Player.gridY, z)
+
     if Player.walking then
         Player.stride = (Player.stride + travel / FRAME_TRAVEL) % WALK_FRAME_COUNT
     end
@@ -275,10 +323,14 @@ end
 
 function Player.animationFrame()
     local step = Player.step
-    if step then
-        local frame = step.jumping and 1 or math.floor(Player.stride) + 1
+
+    -- A walk can finish during update, before the next held-key step starts.
+    -- Keep its final stride frame when drawing that tile boundary.
+    if step or Player.walking then
+        local frame = step and step.jumping and 1 or math.floor(Player.stride) + 1
         return Player.clips[Player.facing], frame
     end
+
     local clip = Player.idleClips[Player.facing]
     local time = Player.idleTime
 
@@ -288,9 +340,9 @@ function Player.animationFrame()
 
     local frame = math.floor((time % IDLE_LOOP_TIME) * IDLE_FPS) + 1
     if clip.hasBlink and frame == BLINK_FRAME then
-        -- Use the adjacent open-eye pose when a blink is not scheduled.
         frame = BLINK_FRAME + 1
     end
+
     return clip, frame
 end
 
@@ -303,6 +355,7 @@ function Player.draw()
         local ground = step.elapsed < step.duration / 2 and step.startZ or step.endZ
         shadowX, shadowY = Projection.toWorld(Player.gridX, Player.gridY, ground)
     end
+
     love.graphics.setColor(0.14, 0.22, 0.04, 0.13)
     love.graphics.ellipse("fill", shadowX + 2, shadowY + 1, 13, 5)
     love.graphics.setColor(0.14, 0.22, 0.04, 0.19)

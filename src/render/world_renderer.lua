@@ -1,4 +1,5 @@
 local Assets = require("src.render.assets")
+local Water = require("src.render.water")
 local Projection = require("src.world.projection")
 local Terrain = require("src.world.terrain")
 local Config = require("src.world.config")
@@ -14,6 +15,9 @@ local opacity, fadeIn, hold, fadeOut = 0.30, 0.10, 0.12, 0.22
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
+local impactDepth, restDepth = 5, 3
+local pressTime, settleTime, releaseTime = 0.12, 0.14, 0.20
+
 local faceSource = [[
     extern vec2 origin;
     extern vec2 slope;
@@ -22,14 +26,59 @@ local faceSource = [[
     extern float centerHeight;
     extern vec2 levels;
     extern float foregroundOnly;
+    extern float topShift;
+    extern float seamDepth;
+    extern float wallShift;
+    extern float wallHeight;
+    extern vec2 halfTile;
+    extern float inverseAtlasHeight;
 
+    #ifdef VERTEX
+    vec4 position(mat4 transform_projection, vec4 vertex) {
+        vertex.y += topShift;
+        return transform_projection * vertex;
+    }
+
+    #endif
+
+    #ifdef PIXEL
     vec4 effect(vec4 tint, Image tex, vec2 uv, vec2 pos) {
         vec2 d = pos - origin;
+        d.y -= topShift;
+        if (wallShift > 0.0) {
+            float edge = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
+            float drop = d.y - edge;
+            if (drop < wallShift) discard;
+            float sourceDrop = (drop - wallShift) * wallHeight / (wallHeight - wallShift);
+            uv.y += (sourceDrop - drop) * inverseAtlasHeight;
+            d.y = edge + sourceDrop;
+        }
         if (foregroundOnly > 0.5 && centerDepth + dot(d, slope) <= 0.035) discard;
         float z = centerHeight + dot(d, heightSlope);
         if (z <= levels.x || z > levels.y) discard;
-        return Texel(tex, uv) * tint;
+        vec4 pixel = Texel(tex, uv);
+        if (seamDepth > 0.0) {
+            float halfDepth = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
+            float rearDistance = d.y + halfDepth;
+            if (abs(d.x) >= halfTile.x || abs(d.y) > halfDepth
+                || rearDistance >= seamDepth) discard;
+
+            // Sample inside the grass to avoid repeating the dark tile outline.
+            float inset = min(3.0, max(0.0, halfDepth - d.y - 0.5));
+            vec3 grass = Texel(tex, uv + vec2(0.0, inset * inverseAtlasHeight)).rgb;
+            float shade = smoothstep(0.0, seamDepth, rearDistance);
+            pixel.rgb = grass * mix(vec3(0.86, 0.91, 0.80), vec3(0.78, 0.86, 0.72), shade);
+        } else if (topShift > 0.0) {
+            // Carry the contact shadow onto the lowered surface, inside the rear edges.
+            float halfDepth = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
+            float rearDistance = max(0.0, d.y + halfDepth);
+            float strength = min(1.0, topShift / 3.0);
+            float shadow = strength * (1.0 - smoothstep(0.0, 2.0 + topShift, rearDistance));
+            pixel.rgb *= mix(vec3(1.0), vec3(0.78, 0.86, 0.72), shadow);
+        }
+        return pixel * tint;
     }
+    #endif
 ]]
 
 -- The world already includes the foreground. Insert the actor behind its
@@ -51,10 +100,15 @@ function Renderer.new()
     local composite = g.newShader(actorSource)
     composite:send("foreground", front)
 
+    local shader = g.newShader(faceSource)
+    shader:send("halfTile", {hw, hh})
+    shader:send("inverseAtlasHeight", 1 / atlas:getHeight())
+
     return setmetatable({
         sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
         actor = actor, front = front, composite = composite,
-        shader = g.newShader(faceSource), silhouettes = {},
+        shader = shader, silhouettes = {},
+        landingTiles = {}, water = Water.new(),
         cells = {}, rows = {}, active = {}, changes = {}, nearby = {},
     }, Renderer)
 end
@@ -85,6 +139,7 @@ function Renderer:prepare(chunks, left, top, right, bottom)
     self.top, self.bottom = top, bottom
     self.cells, self.rows, self.changes, self.nearby = {}, {}, {}, {}
     self.batch:clear()
+    self.water:begin(chunks)
 
     for row = left + top, right + bottom do
         local cells = {}
@@ -100,10 +155,9 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                 cells[#cells + 1], self.cells[c.id] = c, c
 
                 if mat == "water" then
-                    local mask, bank = Terrain.shore(chunks, x, y)
-                    local name = mask > 0 and ("water/%s-shore-%02d"):format(bank, mask)
-                        or ("water/open-%02d"):format(tile.variant)
-                    self:addFace(c, name, "top")
+                    self.water:addCell(c)
+                    -- Keep the flat surface available for picking.
+                    c.faces[1] = {side = "top", depth = row, index = self.batch:getCount()}
                 else
                     local south, east = chunks:get(x, y+1), chunks:get(x+1, y)
                     if south and south.height < z then
@@ -224,6 +278,57 @@ local function landing(chunks, p, dx, dy)
     end
 end
 
+local function easeBetween(from, to, elapsed, duration)
+    local t = math.min(1, elapsed / duration)
+    return from + (to - from) * t * t * (3 - 2 * t)
+end
+
+function Renderer:pressLandingTile(x, y)
+    local id = x .. "," .. y
+    local previous = self.landingTiles[id]
+    self.landingTiles[id] = {
+        x = x, y = y, elapsed = 0,
+        pressFrom = previous and previous.offset or 0,
+        offset = previous and previous.offset or 0,
+    }
+    self.pressedTile = id
+end
+
+function Renderer:updateLandingTiles(p, dt, moved)
+    if moved or self.pressedTile ~= p.tileX .. "," .. p.tileY then
+        self.pressedTile = nil
+    end
+
+    self.playerSquash = 0
+    for id, tile in pairs(self.landingTiles) do
+        if id == self.pressedTile then
+            tile.elapsed = math.min(pressTime + settleTime, tile.elapsed + dt)
+            if tile.elapsed < pressTime then
+                tile.offset = easeBetween(tile.pressFrom, impactDepth, tile.elapsed, pressTime)
+            else
+                tile.offset = easeBetween(impactDepth, restDepth, tile.elapsed - pressTime, settleTime)
+            end
+        else
+            if not tile.releaseFrom then
+                tile.releaseFrom, tile.elapsed = tile.offset, 0
+            end
+            tile.elapsed = math.min(releaseTime, tile.elapsed + dt)
+            tile.offset = easeBetween(tile.releaseFrom, 0, tile.elapsed, releaseTime)
+        end
+
+        if id ~= self.pressedTile and tile.elapsed >= releaseTime then
+            self.landingTiles[id] = nil
+        else
+            local distance = math.max(math.abs(p.gridX - tile.x), math.abs(p.gridY - tile.y))
+            local weight = math.max(0, 1 - 2 * distance)
+            if p.step and p.step.jumping then
+                weight = weight * (1 - p.step.elapsed / p.step.duration)
+            end
+            self.playerSquash = self.playerSquash + tile.offset * weight
+        end
+    end
+end
+
 function Renderer:updateVisibility(chunks, p, dx, dy, dt)
     local depth = p.gridX+p.gridY
     local marker = landing(chunks, p, dx, dy)
@@ -294,6 +399,13 @@ function Renderer:updateVisibility(chunks, p, dx, dy, dt)
         end
     end
 
+    for id, tile in pairs(self.landingTiles) do
+        local c = self.cells[id]
+        if c and tile.offset > 0 and not self.active[id] then
+            self.changes[#self.changes+1] = c
+        end
+    end
+
     table.sort(self.changes, function(a,b)
         return a.faces[1].index < b.faces[1].index
     end)
@@ -329,6 +441,8 @@ end
 
 function Renderer:drawCell(c, p, foreground)
     local levels = self.active[c.id]
+    local landingTile = self.landingTiles[c.id]
+    local squash = landingTile and landingTile.offset or 0
     local shader = self.shader
     g.setShader(shader)
     shader:send("origin", {g.transformPoint(c.sx,c.sy)})
@@ -340,7 +454,24 @@ function Renderer:drawCell(c, p, foreground)
         shader:send("centerHeight", c.z+(f.depth-c.x-c.y)*hh/rise)
         shader:send("heightSlope", {f.a*hh/rise,(f.b*hh-1)/rise})
 
-        local sliced = levels and f.side ~= "top" and c.z-f.low > 1
+        local isTop = f.side == "top"
+        shader:send("topShift", isTop and squash or 0)
+        shader:send("seamDepth", 0)
+        shader:send("wallShift", isTop and 0 or squash)
+        shader:send("wallHeight", isTop and rise or (c.z - f.low) * rise)
+
+        if isTop and squash > 0 then
+            shader:send("topShift", 0)
+            shader:send("seamDepth", squash)
+            shader:send("levels", {-10000,10000})
+            local state = levels and levels[c.z]
+            g.setColor(1, 1, 1, state and state.alpha or 1)
+            self:range(f.index,1)
+            shader:send("seamDepth", 0)
+            shader:send("topShift", squash)
+        end
+
+        local sliced = levels and not isTop and c.z-f.low > 1
         for level = sliced and f.low+1 or c.z, c.z do
             local state = levels and levels[level]
             local alpha = state and state.alpha or 1
@@ -358,6 +489,7 @@ function Renderer:draw(p)
     g.push("all")
     g.setColor(1,1,1,1)
     g.setBlendMode("alpha")
+    self.water:draw()
 
     local first = 1
     for _, c in ipairs(self.changes) do
@@ -375,7 +507,10 @@ function Renderer:draw(p)
     g.clear(0,0,0,0)
     g.origin()
     g.translate(-left,-top)
+    g.push()
+    g.translate(0,self.playerSquash or 0)
     p.draw()
+    g.pop()
 
     g.setCanvas(self.front)
     g.clear(0,0,0,0)
