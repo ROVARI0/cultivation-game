@@ -1,7 +1,7 @@
 return {
-    tileWidth = 72,
-    tileHeight = 36,
-    elevationStep = 30,
+    tileWidth = 112,
+    tileHeight = 56,
+    elevationStep = 42,
     chunkSize = 32,
     seed = 74831,
     generatorVersion = 5,
