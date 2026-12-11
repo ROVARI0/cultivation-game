@@ -17,6 +17,7 @@ local showDebug = false
 local worldCanvas
 local jumpBuffer = 0
 local JUMP_BUFFER_TIME = 0.16
+local CAMERA_ZOOM = 0.90
 
 local function stream()
     local width, height = love.graphics.getDimensions()
@@ -63,7 +64,7 @@ function Game.load()
     assert(Terrain.walkable(tile), "Saved spawn tile is blocked")
     Player.load(state.x, state.y, tile)
 
-    camera = Camera.new(Player.x, Player.y, 0.76)
+    camera = Camera.new(Player.x, Player.y, CAMERA_ZOOM)
     renderer = Renderer.new()
 
     local left, top, right, bottom = stream()
@@ -88,17 +89,6 @@ local function sign(value)
     return value > 0 and 1 or -1
 end
 
--- Stop at the current position and give ownership to the tile under the feet.
-local function stopWalk()
-    local motion = Player.step
-    if motion and not motion.jumping then
-        Player.tileX = math.floor(Player.gridX + 0.5)
-        Player.tileY = math.floor(Player.gridY + 0.5)
-        Player.step = nil
-        Player.walking = false
-    end
-end
-
 local function drive()
     local down = love.keyboard.isDown
     local h = (down("d", "right") and 1 or 0) - (down("a", "left") and 1 or 0)
@@ -108,11 +98,6 @@ local function drive()
     if h ~= 0 or v ~= 0 then
         route, target = nil, nil
         local dx, dy = sign(h + v), sign(v - h)
-        local motion = Player.step
-        if motion and not motion.jumping
-            and (motion.inputX ~= dx or motion.inputY ~= dy) then
-            stopWalk()
-        end
         local moved, reason = Player.move(chunks, dx, dy, jump)
         if moved and jump then jumpBuffer = 0 end
         if reason == "ledge" and messageTime <= 0 then
@@ -146,7 +131,7 @@ local function drive()
         return dx, dy
     end
 
-    stopWalk()
+    Player.stopWalk()
     if jump and Player.move(chunks, 0, 0, true) then jumpBuffer = 0 end
     return 0, 0
 end

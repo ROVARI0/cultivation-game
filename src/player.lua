@@ -20,7 +20,7 @@ local BLINK_CYCLE = 3
 local BLINK_START = BLINK_CYCLE - IDLE_LOOP_TIME + (BLINK_FRAME - 1) / IDLE_FPS
 local IDLE_FOOT_Y = 243
 local FRAME_SIZE = 256
-local SPRITE_SCALE = 0.30
+local SPRITE_SCALE = 0.26
 local CHARACTER_DIR = "assets/characters/cultivators/"
 
 local sharpenShader
@@ -150,7 +150,7 @@ local function startMotion(chunks, x, y, tx, ty, jumping)
     end
 
     local duration = length / WALK_SPEED
-    local tallJump = jumping and destination.height - source.height == 2
+    local tallJump = jumping and math.abs(destination.height - source.height) == 2
     if jumping then duration = math.max(duration, tallJump and TALL_JUMP_TIME or MIN_JUMP_TIME) end
     Player.tileX, Player.tileY = x, y
     Player.step = {
@@ -167,11 +167,27 @@ function Player.startStep(chunks, tx, ty, jumping)
     return startMotion(chunks, Player.tileX, Player.tileY, tx, ty, jumping)
 end
 
+function Player.stopWalk()
+    local step = Player.step
+    if not step or step.jumping then return end
+
+    -- Commit to the tile under the feet without snapping the visual position.
+    Player.tileX = math.floor(Player.gridX + 0.5)
+    Player.tileY = math.floor(Player.gridY + 0.5)
+    Player.step = nil
+    Player.walking = false
+end
+
 function Player.move(chunks, dx, dy, jumping)
     local step = Player.step
     if step and step.jumping then return false end
-    if step and not jumping and step.inputX == dx and step.inputY == dy then
-        return false
+    if step then
+        if step.inputX ~= dx or step.inputY ~= dy then
+            Player.stopWalk()
+            step = nil
+        elseif not jumping then
+            return false
+        end
     end
 
     -- A grounded turn starts from the cell containing the feet.
@@ -225,15 +241,20 @@ function Player.update(dt)
     local z = step.startZ + (step.endZ - step.startZ) * fraction
     local horizontal = fraction
     if step.tallJump then
-        -- Rise above the rim before moving forward, even with the feet at the edge.
-        horizontal = math.max(0, (fraction - TALL_JUMP_LIFT) / (1 - TALL_JUMP_LIFT))
-        if fraction < TALL_JUMP_LIFT then
-            local lift = fraction / TALL_JUMP_LIFT
-            local height = step.endZ + TALL_JUMP_CLEARANCE - step.startZ
-            z = step.startZ + height * lift * (2 - lift)
+        -- A climb lifts before crossing the rim. A drop follows the same arc in reverse.
+        local descending = step.endZ < step.startZ
+        local progress = descending and 1 - fraction or fraction
+        local low = math.min(step.startZ, step.endZ)
+        local high = math.max(step.startZ, step.endZ)
+        local crossing = math.max(0, (progress - TALL_JUMP_LIFT) / (1 - TALL_JUMP_LIFT))
+
+        if progress < TALL_JUMP_LIFT then
+            local lift = progress / TALL_JUMP_LIFT
+            z = low + (high + TALL_JUMP_CLEARANCE - low) * lift * (2 - lift)
         else
-            z = step.endZ + TALL_JUMP_CLEARANCE * (1 - horizontal * horizontal)
+            z = high + TALL_JUMP_CLEARANCE * (1 - crossing * crossing)
         end
+        horizontal = descending and 1 - crossing or crossing
     elseif step.jumping then
         z = z + 4 * JUMP_ARC * fraction * (1 - fraction)
     end

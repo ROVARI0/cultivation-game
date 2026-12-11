@@ -33,6 +33,28 @@ local function sampleCactus(seed, x, y)
     end
 end
 
+-- The smaller contribution from the second axis gives the shelves long, straight edges.
+local function terraceDistance(x, y, centerX, centerY)
+    local dx = math.abs(x - centerX)
+    local dy = math.abs(y - centerY) * 1.25
+    return math.max(dx, dy) + math.min(dx, dy) * 0.5
+end
+
+local function starterTerraceHeight(x, y)
+    -- Limit the preview to the hill and its low approach from spawn.
+    if x < -1 or x > 24 or y < 10 or y > 31 then return end
+
+    local hill = terraceDistance(x, y, 11, 20)
+    if hill <= 8 then
+        -- Offset the summit to leave a wide shelf on the approach side.
+        if terraceDistance(x, y, 8, 18) <= 3.5 then return 3 end
+        return 2
+    end
+    if hill <= 12 or terraceDistance(x, y, 19, 25) <= 8 then
+        return 1
+    end
+end
+
 function Generator.sample(seed, x, y)
     local variant = hash(seed, x, y, 1) % 3 + 1
 
@@ -41,6 +63,11 @@ function Generator.sample(seed, x, y)
         return {
             material = "grass", height = x >= 25 and 2 or 1, variant = variant,
         }
+    end
+
+    local terraceHeight = starterTerraceHeight(x, y)
+    if terraceHeight then
+        return {material = "grass", height = terraceHeight, variant = variant}
     end
 
     local sx, sy = (seed % 997) * 0.37, (seed % 991) * 0.41

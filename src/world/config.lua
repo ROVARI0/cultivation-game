@@ -4,7 +4,7 @@ return {
     elevationStep = 30,
     chunkSize = 32,
     seed = 74831,
-    generatorVersion = 3,
+    generatorVersion = 5,
     maxElevation = 3,
     spawnX = 22,
     spawnY = 25,

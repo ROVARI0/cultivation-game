@@ -10,7 +10,7 @@ Terrain.edges = {
 }
 local edges = Terrain.edges
 local MAX_ASCENT = 2
-local MAX_DROP = 1
+local MAX_DROP = 2
 
 function Terrain.shore(chunks, x, y)
     local mask, bank = 0, "grass"
