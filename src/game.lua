@@ -1,4 +1,5 @@
 local Config = require("src.world.config")
+local Input = require("src.input")
 local Chunks = require("src.world.chunks")
 local Projection = require("src.world.projection")
 local Terrain = require("src.world.terrain")
@@ -90,14 +91,11 @@ local function sign(value)
 end
 
 local function drive()
-    local down = love.keyboard.isDown
-    local h = (down("d", "right") and 1 or 0) - (down("a", "left") and 1 or 0)
-    local v = (down("s", "down") and 1 or 0) - (down("w", "up") and 1 or 0)
+    local dx, dy = Input.moveDirection()
     local jump = jumpBuffer > 0
 
-    if h ~= 0 or v ~= 0 then
+    if dx ~= 0 or dy ~= 0 then
         route, target = nil, nil
-        local dx, dy = sign(h + v), sign(v - h)
         local moved, reason = Player.move(chunks, dx, dy, jump)
         if moved and jump then jumpBuffer = 0 end
         if reason == "ledge" and messageTime <= 0 then
@@ -255,19 +253,20 @@ function Game.save()
 end
 
 function Game.keypressed(key)
-    if key == "space" then
+    local action = Input.actionForKey(key)
+    if action == "jump" then
         jumpBuffer = JUMP_BUFFER_TIME
         return
     end
-    if key == "f1" then showDebug = not showDebug end
-    if key == "f5" then notify(Game.save() and "World saved." or "Save failed.") end
-    if key == "escape" then love.event.quit() end
+    if action == "toggleDebug" then showDebug = not showDebug end
+    if action == "save" then notify(Game.save() and "World saved." or "Save failed.") end
+    if action == "quit" then love.event.quit() end
 
-    if key == "e" then
+    if action == "clearCactus" then
         local x, y, tile = pick(love.mouse.getPosition())
         if tile and tile.cactus and math.max(math.abs(x - Player.tileX), math.abs(y - Player.tileY)) <= 2
             and chunks:removeCactus(x, y) then
-            notify(Game.save() and "Cactus cleared and saved." or "Cactus cleared. Save failed.")
+            notify(Game.save() and "Cactus cleared and saved." or "Save failed.")
         else
             notify("Point at the base of a nearby cactus.")
         end
