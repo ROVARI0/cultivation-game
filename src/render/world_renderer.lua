@@ -11,10 +11,22 @@ local g = love.graphics
 local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
 local rise = Config.elevationStep
 local bias = 0.035
-local grassSeam = {0.39, 0.64, 0.43}
+local grassSeam = {0.48, 0.58, 0.23}
 local sandSeam = {0.74, 0.60, 0.38}
 local opacity, fadeIn, hold, fadeOut = 0.25, 0.15, 0.10, 0.24
 local treeOpacity, treeFadeIn, treeHold, treeFadeOut = 0.28, 0.12, 0.10, 0.24
+-- Fixed daylight. Rotate the flattened sprite in the ground plane, then
+-- compress its vertical screen component for the game's 2:1 projection.
+local shadowAlpha = 0.39
+local azimuth = math.rad(42)
+local flatten = math.cos(math.rad(45))
+local aspect = hh / hw
+local reach = 1.52 * flatten
+local shadowDirectionX = reach * math.cos(azimuth)
+local shadowDirectionY = reach * math.sin(azimuth) * aspect
+local shadowWidth = math.sin(azimuth)
+local shadowTilt = -math.cos(azimuth) * aspect
+local rootInset = 7
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
@@ -99,6 +111,68 @@ local faceSource = [[
     #endif
 ]]
 
+-- Sample the tree alpha in reverse projection on each receiving top face.
+local shadowSource = [[
+
+    extern vec2 root;
+    extern vec2 direction;
+    extern vec2 across;
+    extern vec2 pixelToUV;
+    extern vec2 spriteOrigin;
+    extern vec4 spriteBounds;
+    extern float elevationDrop;
+
+    float treeAlpha(Image atlas, vec2 source) {
+        if (any(lessThan(source, spriteBounds.xy))
+            || any(greaterThanEqual(source, spriteBounds.zw))) return 0.0;
+        return Texel(atlas, source).a;
+    }
+
+    vec4 effect(vec4 tint, Image atlas, vec2 uv, vec2 pos) {
+        vec2 d = pos - root;
+        float det = across.x * direction.y - across.y * direction.x;
+        float lateral = dot(d, vec2(direction.y, -direction.x)) / det;
+        float travel = dot(d, vec2(-across.y, across.x)) / det;
+        float height = travel - elevationDrop;
+        float silhouette = 0.0;
+        if (travel >= 0.0) {
+            // Widen the sampling footprint with distance from the caster.
+            // Keep the trunk crisp and diffuse the far edge of the canopy.
+            float distanceFade = smoothstep(12.0, 145.0, travel);
+            vec2 source = spriteOrigin + vec2(lateral, -height) * pixelToUV;
+            vec2 radius = pixelToUV * mix(0.65, 2.6, distanceFade);
+            vec2 x = vec2(radius.x, 0.0);
+            vec2 y = vec2(0.0, radius.y);
+            float center = treeAlpha(atlas, source);
+            float sides = treeAlpha(atlas, source + x) + treeAlpha(atlas, source - x)
+                        + treeAlpha(atlas, source + y) + treeAlpha(atlas, source - y);
+            float corners = treeAlpha(atlas, source + x + y) + treeAlpha(atlas, source - x - y)
+                          + treeAlpha(atlas, source + x - y) + treeAlpha(atlas, source - x + y);
+            silhouette = (4.0 * center + 2.0 * sides + corners) / 16.0;
+            silhouette *= 1.0 - 0.14 * distanceFade;
+        }
+
+        float contact = 0.0;
+        if (elevationDrop == 0.0) {
+            vec2 localRoot = (d - vec2(2.0, 2.0)) / vec2(23.0, 9.0);
+            contact = 1.0 - smoothstep(0.36, 1.12, length(localRoot));
+        }
+        float coverage = max(silhouette, 1.6 * contact);
+        float mask = coverage * tint.a * Texel(atlas, uv).a;
+        return vec4(mask);
+    }
+]]
+
+local shadowDisplaySource = [[
+    extern float top;
+    extern float foregroundLimit;
+
+    vec4 effect(vec4 tint, Image masks, vec2 uv, vec2 pos) {
+        if (pos.y - top <= foregroundLimit) discard;
+        return vec4(tint.rgb, tint.a * Texel(masks, uv).r);
+    }
+]]
+
 -- The world already includes the foreground. Insert the actor behind its
 -- actual premultiplied color and alpha without drawing that foreground twice.
 local actorSource = [[
@@ -136,6 +210,12 @@ end
 
 function Renderer.new()
     local atlas, sprites = Assets.load()
+    -- Place the broad part of the roots on the tile center, keeping whole pixels.
+    for name, sprite in pairs(sprites) do
+        if name:sub(1, #"trees/tree-") == "trees/tree-" then
+            sprite.originY = sprite.originY - rootInset
+        end
+    end
     local actor = g.newCanvas(128, 176, {dpiscale = 1})
     local front = g.newCanvas(128, 176, {dpiscale = 1})
     local composite = g.newShader(actorSource)
@@ -145,7 +225,13 @@ function Renderer.new()
     shader:send("halfTile", {hw, hh})
     shader:send("inverseAtlasHeight", 1 / atlas:getHeight())
 
+    local shadowShader = g.newShader(shadowSource)
+    shadowShader:send("across", {shadowWidth, shadowTilt})
+    shadowShader:send("direction", {shadowDirectionX, shadowDirectionY})
+
     return setmetatable({
+        shadowShader = shadowShader, shadowDisplay = g.newShader(shadowDisplaySource),
+        shadowPages = {},
         atlas = atlas, sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
         actor = actor, front = front, composite = composite,
         shader = shader, silhouettes = {},
@@ -173,6 +259,106 @@ function Renderer:addFace(cell, name, side, low, wet)
     }
 end
 
+local function assignTreeShadows(renderer, trees)
+    local atlasWidth, atlasHeight = renderer.atlas:getDimensions()
+    local receivers = {}
+    for _, tree in ipairs(trees) do
+        local sprite = tree.treeSprite
+        local u, v, width, height = sprite.quad:getViewport()
+        local above = sprite.originY * sprite.scale + 3
+        local below = (height - sprite.originY) * sprite.scale + 3
+        local left = tree.sx - (sprite.originX * sprite.scale + 3) * shadowWidth
+        local right = left + (width * sprite.scale + 6) * shadowWidth
+        local margin = (math.max(sprite.originX, width - sprite.originX)
+            * sprite.scale + 3) * math.abs(shadowTilt)
+        local treeHeight = tree.z * rise
+        local leftTile = Projection.toTile(left, tree.sy + treeHeight - margin, 0)
+        local heightReach = above + treeHeight
+        local projectedRight = right + heightReach * shadowDirectionX
+        local projectedBottom = tree.sy + treeHeight + heightReach * shadowDirectionY + margin
+        local rightTile = Projection.toTile(projectedRight, projectedBottom, 0)
+        local _, bottomTile = Projection.toTile(left, projectedBottom, 0)
+        local _, minY = Projection.toTile(projectedRight, tree.sy + treeHeight - margin, 0)
+        local data = {
+            bounds = {u / atlasWidth, v / atlasHeight,
+                (u + width) / atlasWidth, (v + height) / atlasHeight},
+            origin = {(u + sprite.originX) / atlasWidth, (v + sprite.originY) / atlasHeight},
+            pixelToUV = {1 / (atlasWidth * sprite.scale),
+                1 / (atlasHeight * sprite.scale)},
+            sourceX = tree.sx,
+        }
+        for y = math.floor(minY), math.ceil(bottomTile) do
+            for x = math.floor(leftTile), math.ceil(rightTile) do
+                local cell = renderer.cells[x .. "," .. y]
+                if cell and cell.tile.material ~= "water" then
+                    local drop = (tree.z - cell.z) * rise
+                    local near = math.max(0, drop - below)
+                    local far = drop + above
+                    local rootY = tree.sy + drop
+                    if far > near and cell.sx + hw >= left + near * shadowDirectionX
+                        and cell.sx - hw <= right + far * shadowDirectionX
+                        and cell.sy + hh >= rootY + near * shadowDirectionY - margin
+                        and cell.sy - hh <= rootY + far * shadowDirectionY + margin then
+                        if not cell.treeShadows then
+                            cell.treeShadows = {}
+                            receivers[#receivers + 1] = cell
+                        end
+                        cell.treeShadows[#cell.treeShadows + 1] = {
+                            sprite = data, drop = drop, rootY = rootY,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return receivers
+end
+
+-- Bake the union once per terrain rebuild. Each tile gets its own mask
+-- so moving the camera or pressing a tile never shifts its shadow samples.
+local function bakeTreeShadows(renderer)
+    local width, height = Config.tileWidth, Config.tileHeight
+    local columns, rows = 12, 16
+    local shader = renderer.shadowShader
+    local pages = renderer.shadowPages
+    local pageIndex = 0
+    g.push("all")
+    g.origin()
+    g.setScissor()
+    g.setShader(shader)
+    g.setBlendMode("lighten", "premultiplied")
+    g.setColor(1, 1, 1, shadowAlpha)
+    for index, cell in ipairs(renderer.shadowReceivers) do
+        local slot = (index - 1) % (columns * rows)
+        if slot == 0 then
+            pageIndex = pageIndex + 1
+            if not pages[pageIndex] then
+                local page = g.newCanvas(width * columns, height * rows, {dpiscale = 1})
+                page:setFilter("nearest", "nearest")
+                pages[pageIndex] = page
+            end
+            g.setCanvas(pages[pageIndex])
+            g.clear(0, 0, 0, 0)
+        end
+        local x = (slot % columns) * width
+        local y = math.floor(slot / columns) * height
+        cell.shadowPage = pages[pageIndex]
+        cell.shadowQuad = g.newQuad(x, y, width, height, width * columns, height * rows)
+        for _, shadow in ipairs(cell.treeShadows) do
+            local source = shadow.sprite
+            shader:send("root", {x + hw + source.sourceX - cell.sx,
+                y + hh + shadow.rootY - cell.sy})
+            shader:send("spriteBounds", source.bounds)
+            shader:send("spriteOrigin", source.origin)
+            shader:send("pixelToUV", source.pixelToUV)
+            shader:send("elevationDrop", shadow.drop)
+            g.draw(renderer.atlas, cell.topSprite.quad, x, y)
+        end
+        cell.treeShadows = nil
+    end
+    g.pop()
+end
+
 function Renderer:prepare(chunks, left, top, right, bottom)
     if self.revision == chunks.revision and self.left == left and self.right == right
         and self.top == top and self.bottom == bottom then return end
@@ -183,6 +369,7 @@ function Renderer:prepare(chunks, left, top, right, bottom)
     self.wetBanks = {}
     self.batch:clear()
     self.water:begin(chunks)
+    local trees = {}
 
     for row = left + top, right + bottom do
         local cells = {}
@@ -204,12 +391,27 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                     c.faces[1] = {side = "top", depth = row, index = self.batch:getCount()}
                 else
                     local south, east = chunks:get(x, y+1), chunks:get(x+1, y)
+                    -- The tile coordinates keep each outline stable across camera updates.
+                    local function dirt(seed)
+                        if mat ~= "grass" then return "" end
+                        local outer = south and east and south.height < z and east.height < z
+                        local t = math.sin(x*72.31 + y*51.235 + seed)*7341.68 % 1
+                        local mark = t < .105 and 2 or t < .29 and 1 or 0
+                        if outer and seed == 1 and math.sin(x*72.31 + y*51.235)*7341.68 % 1 < .29 then
+                            mark = 0
+                        end
+                        local dx = seed == 1 and -1 or 1
+                        local behind = chunks:get(x + dx, y - dx)
+                        local inner = behind and behind.height >= z
+                        local style = math.floor(3 * (math.sin(x*139.77 + y*42.55 + seed)*3517.12 % 1))
+                        return "-" .. (mark + (inner and 3 or 0) + style*6 + (outer and 18 or 0))
+                    end
                     if south and south.height < z then
-                        self:addFace(c, ("cliffs/%s-left-%d"):format(mat, z-south.height),
+                        self:addFace(c, ("cliffs/%s-left-%d"):format(mat, z-south.height)..dirt(1),
                             "left", south.height, south.material == "water")
                     end
                     if east and east.height < z then
-                        self:addFace(c, ("cliffs/%s-right-%d"):format(mat, z-east.height),
+                        self:addFace(c, ("cliffs/%s-right-%d"):format(mat, z-east.height)..dirt(0),
                             "right", east.height, east.material == "water")
                     end
 
@@ -227,18 +429,20 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                         + (north and north.height < z and 2 or 0)
                     local variant = tile.variant
                     if mat == "grass" then
-                        local patch = love.math.noise(x * 0.21 + 4.43, y * 0.21 + 2.31)
-                        local tuft = love.math.noise(x * 2.53 + 8, y * 1.73 + 41)
-                        if tile.tree or patch < 0.37 or tuft < 0.55 then variant = 1 end
-
+                        -- One plain tile, eight highlights and seven grass details per shade.
+                        local h=math.abs(math.sin(x*317.113+y*93.71)*43758.54)%1
+                        local n=math.abs(math.sin(x*113.777+y*45.23)*22251.81)%1
+                        variant=1
+                        if h<.087 then variant=2+math.floor(n*8)
+                        elseif h<.285 and not tile.tree then variant=10+math.floor(n*7) end
                         -- Select the matching atlas group for nearby contact shadows.
                         local shade = (west and west.height > z and 1 or 0)
                             + (north and north.height > z and 2 or 0)
-                            + (tile.tree and 4 or 0)
-                        variant = variant + 3 * shade
+                        variant = variant + 16 * shade
                     end
                     local name = ("land/%s-%02d"):format(mat, variant)
                     if rim > 0 then name = name .. "-rim-" .. rim end
+                    c.topSprite = self.sprites[name]
                     self:addFace(c, name, "top")
 
                     if tile.cactus then
@@ -246,12 +450,26 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                     elseif tile.tree then
                         local treeName = "trees/tree-" .. tile.tree
                         c.treeSprite = self.sprites[treeName]
+                        trees[#trees + 1] = c
                         c.prop = self:add(treeName, c)
                     end
                 end
             end
         end
     end
+    self.shadowReceivers = assignTreeShadows(self, trees)
+    bakeTreeShadows(self)
+    for _, cell in ipairs(self.shadowReceivers) do
+        if not cell.faces[1].wet then
+            local second = cell.faces[2]
+            if not (second and second.wet) then
+                self.changes[#self.changes + 1] = cell
+            end
+        end
+    end
+    table.sort(self.changes, function(a, b)
+        return a.faces[1].index < b.faces[1].index
+    end)
 end
 
 -- Return depth and the elevation block owning this pixel.
@@ -546,6 +764,13 @@ function Renderer:updateVisibility(chunks, p, dx, dy, dt)
         end
     end
 
+    for _, cell in ipairs(self.shadowReceivers) do
+        if not drawn[cell.id] then
+            self.changes[#self.changes + 1] = cell
+            drawn[cell.id] = true
+        end
+    end
+
     for id, tile in pairs(self.landingTiles) do
         local c = self.cells[id]
         if c and tile.offset > 0 and not drawn[id] then
@@ -584,6 +809,18 @@ function Renderer:range(first, count)
         self.batch:setDrawRange(first, count)
         g.draw(self.batch)
     end
+end
+
+function Renderer:drawTreeShadows(cell, player, foreground, squash, alpha)
+    local shader = self.shadowDisplay
+    local receiverY = cell.sy + squash
+    g.setShader(shader)
+    local _, screenY = g.transformPoint(cell.sx, receiverY)
+    shader:send("top", screenY)
+    shader:send("foregroundLimit", foreground
+        and (player.gridX + player.gridY + bias - cell.x - cell.y) * hh or -hh)
+    g.setColor(0.055, 0.095, 0.065, alpha)
+    g.draw(cell.shadowPage, cell.shadowQuad, cell.sx - hw, receiverY - hh)
 end
 
 function Renderer:drawCell(c, p, foreground)
@@ -628,6 +865,10 @@ function Renderer:drawCell(c, p, foreground)
             g.setColor(1,1,1,alpha)
             shader:send("levels", sliced and {level-1,level} or {-10000,10000})
             self:range(f.index,1)
+        end
+        if isTop and c.shadowQuad then
+            local state = levels and levels[c.z]
+            self:drawTreeShadows(c, p, foreground, squash, state and state.alpha or 1)
         end
     end
 

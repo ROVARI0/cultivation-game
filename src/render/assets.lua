@@ -11,7 +11,7 @@ local cactusPlacement = {
 }
 
 function Assets.load()
-    local atlasWidth, atlasHeight = 2048, 2048
+    local atlasWidth, atlasHeight = 2048, 4096
     local atlas = love.graphics.newCanvas(atlasWidth, atlasHeight, {dpiscale = 1})
     atlas:setFilter("nearest", "nearest")
     local sprites = {}
@@ -49,11 +49,13 @@ function Assets.load()
         local path = "trees/tree-" .. name
         local texture = image(path)
         local scale = 0.25
-        -- Each 416 × 608 PNG places the root at the same point.
-        local originX, originY = 208, 586
+        -- Snap the shared root of the 416 × 608 sprites to atlas pixels.
+        -- Half-pixel origins can make nearest sampling switch rows during a pan.
+        local originX = math.floor(208 * scale + 0.5)
+        local originY = math.floor(586 * scale + 0.5)
         local width, height = texture:getDimensions()
         local px, py = reserve(path, math.ceil(width * scale), math.ceil(height * scale),
-            originX * scale, originY * scale)
+            originX, originY)
         texture:setFilter("linear", "linear")
         love.graphics.draw(texture, px, py, 0, scale, scale)
         texture:release()
@@ -88,51 +90,14 @@ function Assets.load()
     ]])
     rimShader:send("halfTile", {Config.tileWidth / 2, Config.tileHeight / 2})
 
-    -- Variants 1–3 use the baked PNGs. Higher groups repeat those
-    -- textures with a shadow from a west cliff, north cliff, or tree.
-    local function grassTexture(index)
-        local variant = (index - 1) % 3 + 1
-        local shade = math.floor((index - 1) / 3)
-        local name = ("land/grass-%02d"):format(variant)
-        if shade == 0 then return image(name) end
-
-        local data = love.image.newImageData(root .. name .. ".png")
-        local halfWidth, halfHeight = data:getWidth() / 2, data:getHeight() / 2
-        local westShadow = shade % 2 == 1
-        local northShadow = math.floor(shade / 2) % 2 == 1
-        local treeShadow = shade >= 4
-
-        local function cliffLight(distance)
-            return 1 - 0.23 * math.exp(-math.max(0, distance) / 5.5)
-        end
-
-        data:mapPixel(function(x, y, r, g, b, alpha)
-            if alpha == 0 then return r, g, b, alpha end
-            local dx, dy = x + 0.5 - halfWidth, y + 0.5 - halfHeight
-            local diagonal = dx * halfHeight / halfWidth
-            local light = 1
-            if westShadow then light = light * cliffLight(halfHeight + dy + diagonal) end
-            if northShadow then light = light * cliffLight(halfHeight + dy - diagonal) end
-            if treeShadow then
-                local distance = ((dx - 6) / 24)^2 + ((dy - 3) / 9)^2
-                local core = math.max(0, math.min(1, (1 - distance) * 6))
-                light = light * (1 - 0.25 * math.exp(-distance * 1.4) - 0.08 * core)
-            end
-            return r * light, g * light, b * light, alpha
-        end)
-        local texture = love.graphics.newImage(data)
-        data:release()
-        return texture
-    end
-
     local function addGround(material, variant)
         local name = ("land/%s-%02d"):format(material, variant)
-        local texture = material == "grass" and grassTexture(variant) or image(name)
+        local texture = image(name)
         local width, height = texture:getDimensions()
         local px, py = reserve(name, width, height)
         love.graphics.draw(texture, px, py)
 
-        local tint = material == "grass" and {0.22, 0.43, 0.35} or {0.53, 0.34, 0.18}
+        local tint = material == "grass" and {0.14, 0.19, 0.07} or {0.53, 0.34, 0.18}
         rimShader:send("rimColor", tint)
         love.graphics.setShader(rimShader)
         for mask = 1, 3 do
@@ -147,6 +112,24 @@ function Assets.load()
 
     local function addWalls(material, side)
         local path = "cliffs/" .. material .. "-" .. side
+        -- Each sheet stores six rows of six fixed, hand-drawn edge variations.
+        if material == "grass" then
+            local w = Config.tileWidth
+            for drop = 1, Config.maxElevation do
+                local h = Config.tileHeight + drop * Config.elevationStep
+                local sheet = image(path .. "-sheet-" .. drop)
+                assert(sheet:getWidth() == 6*w and sheet:getHeight() == 6*h,
+                    "Grass cliff sheet does not match terrain dimensions")
+                for n = 0, 35 do
+                    local px, py = reserve(path .. "-" .. drop .. "-" .. n, w, h)
+                    local quad = love.graphics.newQuad((n % 6)*w, math.floor(n/6)*h, w, h, 6*w, 6*h)
+                    love.graphics.draw(sheet, quad, px, py)
+                    quad:release()
+                end
+                sheet:release()
+            end
+            return
+        end
         local cap = image(path)
         local soil = image(path .. "-soil")
         local base = image("cliffs/base-" .. side)
@@ -185,7 +168,7 @@ function Assets.load()
     love.graphics.setBlendMode("replace")
     love.graphics.setColor(1, 1, 1, 1)
     for _, material in ipairs({"grass", "sand"}) do
-        local variantCount = material == "grass" and 24 or 3
+        local variantCount = material == "grass" and 64 or 3
         for variant = 1, variantCount do addGround(material, variant) end
         addWalls(material, "left")
         addWalls(material, "right")
