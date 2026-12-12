@@ -11,7 +11,7 @@ local g = love.graphics
 local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
 local rise = Config.elevationStep
 local bias = 0.035
-local opacity, fadeIn, hold, fadeOut = 0.30, 0.10, 0.12, 0.22
+local opacity, fadeIn, hold, fadeOut = 0.25, 0.15, 0.10, 0.24
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
@@ -30,6 +30,7 @@ local faceSource = [[
     extern float seamDepth;
     extern float wallShift;
     extern float wallHeight;
+    extern float shoreDrop;
     extern vec2 halfTile;
     extern float inverseAtlasHeight;
 
@@ -45,9 +46,9 @@ local faceSource = [[
     vec4 effect(vec4 tint, Image tex, vec2 uv, vec2 pos) {
         vec2 d = pos - origin;
         d.y -= topShift;
+        float edge = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
+        float drop = d.y - edge;
         if (wallShift > 0.0) {
-            float edge = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
-            float drop = d.y - edge;
             if (drop < wallShift) discard;
             float sourceDrop = (drop - wallShift) * wallHeight / (wallHeight - wallShift);
             uv.y += (sourceDrop - drop) * inverseAtlasHeight;
@@ -75,6 +76,19 @@ local faceSource = [[
             float strength = min(1.0, topShift / 3.0);
             float shadow = strength * (1.0 - smoothstep(0.0, 2.0 + topShift, rearDistance));
             pixel.rgb *= mix(vec3(1.0), vec3(0.78, 0.86, 0.72), shadow);
+        }
+        if (shoreDrop >= 0.0) {
+            // Use the actual wall coordinates so landings cannot shift the waterline.
+            float fromSurface = drop - shoreDrop;
+            if (fromSurface >= 0.0) {
+                float fade = smoothstep(2.0, 8.0, fromSurface);
+                vec3 bank = mix(vec3(0.15, 0.36, 0.38), vec3(0.36, 0.56, 0.55), fade);
+                float glint = 1.0 - smoothstep(0.65, 1.55, abs(fromSurface - 1.65));
+                pixel.rgb = mix(bank, vec3(0.44, 0.80, 0.73), glint);
+            } else {
+                float contact = smoothstep(-3.0, 0.0, fromSurface);
+                pixel.rgb *= 1.0 - 0.43 * contact;
+            }
         }
         return pixel * tint;
     }
@@ -105,11 +119,11 @@ function Renderer.new()
     shader:send("inverseAtlasHeight", 1 / atlas:getHeight())
 
     return setmetatable({
-        sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
+        atlas = atlas, sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
         actor = actor, front = front, composite = composite,
         shader = shader, silhouettes = {},
         landingTiles = {}, water = Water.new(),
-        cells = {}, rows = {}, active = {}, changes = {}, nearby = {},
+        cells = {}, rows = {}, active = {}, changes = {}, nearby = {}, wetBanks = {},
     }, Renderer)
 end
 
@@ -118,7 +132,7 @@ function Renderer:add(name, cell)
     return self.batch:add(s.quad, cell.sx, cell.sy, 0, s.scale, s.scale, s.originX, s.originY)
 end
 
-function Renderer:addFace(cell, name, side, low)
+function Renderer:addFace(cell, name, side, low, wet)
     local a, b, depth = 0, 1 / hh, cell.x + cell.y
     if side ~= "top" then
         a = side == "left" and 1 / hw or -1 / hw
@@ -127,7 +141,7 @@ function Renderer:addFace(cell, name, side, low)
 
     cell.faces[#cell.faces + 1] = {
         index = self:add(name, cell), side = side, low = low,
-        a = a, b = b, depth = depth,
+        a = a, b = b, depth = depth, wet = wet,
     }
 end
 
@@ -138,6 +152,7 @@ function Renderer:prepare(chunks, left, top, right, bottom)
     self.revision, self.left, self.right = chunks.revision, left, right
     self.top, self.bottom = top, bottom
     self.cells, self.rows, self.changes, self.nearby = {}, {}, {}, {}
+    self.wetBanks = {}
     self.batch:clear()
     self.water:begin(chunks)
 
@@ -156,23 +171,41 @@ function Renderer:prepare(chunks, left, top, right, bottom)
 
                 if mat == "water" then
                     self.water:addCell(c)
+                    c.sy = c.sy - Water.surfaceLift
                     -- Keep the flat surface available for picking.
                     c.faces[1] = {side = "top", depth = row, index = self.batch:getCount()}
                 else
                     local south, east = chunks:get(x, y+1), chunks:get(x+1, y)
                     if south and south.height < z then
                         self:addFace(c, ("cliffs/%s-left-%d"):format(mat, z-south.height),
-                            "left", south.height)
+                            "left", south.height, south.material == "water")
                     end
                     if east and east.height < z then
                         self:addFace(c, ("cliffs/%s-right-%d"):format(mat, z-east.height),
-                            "right", east.height)
+                            "right", east.height, east.material == "water")
+                    end
+
+                    if (c.faces[1] and c.faces[1].wet) or (c.faces[2] and c.faces[2].wet) then
+                        self.wetBanks[#self.wetBanks + 1] = c
+                        self.changes[#self.changes + 1] = c
                     end
 
                     local west, north = chunks:get(x-1, y), chunks:get(x, y-1)
                     local rim = (west and west.height < z and 1 or 0)
                         + (north and north.height < z and 2 or 0)
-                    local name = ("land/%s-%02d"):format(mat, tile.variant)
+                    local variant = tile.variant
+                    if mat == "grass" then
+                        local patch = love.math.noise(x * 0.21 + 4.43, y * 0.21 + 2.31)
+                        local tuft = love.math.noise(x * 2.53 + 8, y * 1.73 + 41)
+                        if tile.tree or patch < 0.37 or tuft < 0.55 then variant = 1 end
+
+                        -- Select the matching atlas group for nearby contact shadows.
+                        local shade = (west and west.height > z and 1 or 0)
+                            + (north and north.height > z and 2 or 0)
+                            + (tile.tree and 4 or 0)
+                        variant = variant + 3 * shade
+                    end
+                    local name = ("land/%s-%02d"):format(mat, variant)
                     if rim > 0 then name = name .. "-rim-" .. rim end
                     self:addFace(c, name, "top")
 
@@ -399,9 +432,18 @@ function Renderer:updateVisibility(chunks, p, dx, dy, dt)
         end
     end
 
+    local drawn = {}
+    for _, c in ipairs(self.changes) do drawn[c.id] = true end
+    for _, c in ipairs(self.wetBanks) do
+        if not drawn[c.id] then
+            self.changes[#self.changes + 1] = c
+            drawn[c.id] = true
+        end
+    end
+
     for id, tile in pairs(self.landingTiles) do
         local c = self.cells[id]
-        if c and tile.offset > 0 and not self.active[id] then
+        if c and tile.offset > 0 and not drawn[id] then
             self.changes[#self.changes+1] = c
         end
     end
@@ -459,6 +501,7 @@ function Renderer:drawCell(c, p, foreground)
         shader:send("seamDepth", 0)
         shader:send("wallShift", isTop and 0 or squash)
         shader:send("wallHeight", isTop and rise or (c.z - f.low) * rise)
+        shader:send("shoreDrop", f.wet and (c.z - f.low) * rise - Water.surfaceLift or -1)
 
         if isTop and squash > 0 then
             shader:send("topShift", 0)
@@ -485,10 +528,50 @@ function Renderer:drawCell(c, p, foreground)
     g.setShader()
 end
 
+function Renderer:drawExposedGround()
+    -- Terrain columns store their top and exposed walls. Supply a lower top
+    -- behind a faded slice so the world background cannot show through it.
+    local drawn = {}
+    for _, cell in ipairs(self.changes) do
+        local levels = self.active[cell.id]
+        local exposedHeight
+        if levels then
+            for level, state in pairs(levels) do
+                if state.alpha < 1 and (not exposedHeight or level - 1 < exposedHeight) then
+                    exposedHeight = level - 1
+                end
+            end
+        end
+
+        if exposedHeight then
+            -- Include the upslope neighbors whose lower surfaces project
+            -- behind this column. A single diamond leaves holes at corners.
+            local reach = math.ceil((cell.z - exposedHeight) * rise / (2 * hh))
+            for y = cell.y - reach, cell.y do
+                for x = cell.x - reach, cell.x do
+                    local neighbor = self.cells[x .. "," .. y]
+                    if neighbor and neighbor.z >= exposedHeight
+                        and neighbor.tile.material ~= "water" then
+                        local key = neighbor.id .. "," .. exposedHeight
+                        if not drawn[key] then
+                            drawn[key] = true
+                            local tile = self.sprites["land/" .. neighbor.tile.material .. "-01"]
+                            local sx, sy = Projection.toWorld(x, y, exposedHeight)
+                            g.draw(self.atlas, tile.quad, sx, sy, 0, tile.scale,
+                                tile.scale, tile.originX, tile.originY)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 function Renderer:draw(p)
     g.push("all")
     g.setColor(1,1,1,1)
     g.setBlendMode("alpha")
+    self:drawExposedGround()
     self.water:draw()
 
     local first = 1

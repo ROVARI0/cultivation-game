@@ -3,11 +3,12 @@ local Terrain = require("src.world.terrain")
 
 local Water = {}
 Water.__index = Water
+Water.surfaceLift = math.floor(Config.elevationStep / 2)
 
 local g = love.graphics
 local root = "assets/terrains/water/"
 local width, height = Config.tileWidth, Config.tileHeight
-local sourceStep, bedStep, firstDepth = 14, 30, 8
+local sourceStep, bedStep, firstDepth = 14, 30, 0
 local levels = {"shallow", "middle", "deep"}
 local clarity = {1, 0.61, 0.22}
 
@@ -23,21 +24,41 @@ local surfaceSource = [[
         if (water.a == 0.0) discard;
 
         vec4 bed = Texel(lakebed, screen / canvasSize);
-        float clear = tint.r;
-        vec3 haze = mix(vec3(0.25, 0.48, 0.53), vec3(0.52, 0.62, 0.59), clear);
-        vec3 color = haze * (1.0 - bed.a) + mix(bed.rgb, haze * bed.a, 0.23 - 0.12 * clear);
+        float depth = clamp((1.0 - tint.r) / 0.78, 0.0, 1.0);
+        vec3 haze = mix(vec3(0.48, 0.64, 0.60), vec3(0.20, 0.48, 0.50), depth);
+        vec3 color = mix(bed.rgb + haze * (1.0 - bed.a), haze, 0.08 + 0.25 * depth);
 
         vec2 world = screen - worldOrigin;
-        vec2 lightUV = world / vec2(288.0, 156.0) + phase * vec2(3.0, -2.0);
+        vec2 lightUV = world / vec2(320.0, 180.0) + phase * vec2(3.0, -2.0);
         float light = Texel(caustics, lightUV).r;
-        float visibility = smoothstep(0.22, 1.0, clear);
-        color = mix(color, vec3(0.73, 0.88, 0.77), light * visibility * bed.a * 0.18);
+        color = mix(color, vec3(0.94, 1.0, 1.0), light * mix(0.08, 0.03, depth));
         return vec4(color, water.a * tint.a);
     }
 ]]
 
+-- Apply the palette once when building the atlas. Keep the PNG edge detail.
+local palette = {
+    shallow = {top = {128, 163, 154}, wall = {94, 148, 146}},
+    middle = {top = {103, 154, 149}, wall = {79, 137, 138}},
+    deep = {top = {63, 132, 135}, wall = {58, 117, 122}},
+}
+
+local function loadTop(name, level, variant)
+    local data = love.image.newImageData(root .. name .. ".png")
+    local _, base = data:getPixel(width / 2, height / 2)
+    local rgb = palette[level].top
+    data:mapPixel(function(x, y, r, green, b, alpha)
+        if alpha == 0 then return 0, 0, 0, 0 end
+        local detail = (green - base) * 1.35 + (variant - 1) / 255
+        return rgb[1] / 255 + detail, rgb[2] / 255 + detail, rgb[3] / 255 + detail, alpha
+    end)
+    local image = g.newImage(data)
+    data:release()
+    return image
+end
+
 -- Enlarge the vertical part of each face without stretching its diagonal edge.
-local function loadWall(name, side)
+local function loadWall(name, side, level)
     local source = love.image.newImageData(root .. name .. ".png")
     assert(source:getWidth() == width and source:getHeight() == height + sourceStep,
         "Unexpected lakebed wall size: " .. name)
@@ -45,14 +66,16 @@ local function loadWall(name, side)
     local face = love.image.newImageData(width, height + bedStep)
     local firstX = side == "left" and 0 or width / 2
     local lastX = firstX + width / 2 - 1
-    local shade = side == "left" and 0.94 or 0.80
+    local rgb = palette[level].wall
+    local shade = side == "left" and 1 or 0.94
 
     for x = firstX, lastX do
         local edge = height / 2 + math.ceil(math.min(x, width - 1 - x) / 2)
         for y = 0, bedStep - 1 do
             local sourceY = edge + math.floor(y * sourceStep / bedStep)
-            local r, green, b, a = source:getPixel(x, sourceY)
-            face:setPixel(x, edge + y, r * shade, green * shade, b * shade, a)
+            local _, _, _, alpha = source:getPixel(x, sourceY)
+            local light = shade * (1 - 0.035 * y / bedStep) / 255
+            face:setPixel(x, edge + y, rgb[1] * light, rgb[2] * light, rgb[3] * light, alpha)
         end
     end
 
@@ -70,8 +93,8 @@ local function loadAtlas()
     atlas:setFilter("nearest", "nearest")
     local quads, index = {}, 0
 
-    local function add(name, side)
-        local image = side and loadWall(name, side) or g.newImage(root .. name .. ".png")
+    local function add(name, image)
+        image = image or g.newImage(root .. name .. ".png")
         local w, h = image:getDimensions()
         assert(w == width and h <= height + bedStep, "Unexpected water sprite size: " .. name)
         local x = (index % columns) * strideX + 1
@@ -91,10 +114,14 @@ local function loadAtlas()
     add("open-01")
     for _, level in ipairs(levels) do
         local prefix = "bed/" .. level .. "-"
-        add(prefix .. "top-01")
-        add(prefix .. "top-02")
-        add(prefix .. "left", "left")
-        add(prefix .. "right", "right")
+        for variant = 1, 2 do
+            local name = prefix .. "top-0" .. variant
+            add(name, loadTop(name, level, variant))
+        end
+        for _, side in ipairs({"left", "right"}) do
+            local name = prefix .. side
+            add(name, loadWall(name, side, level))
+        end
     end
     for _, bank in ipairs({"grass", "sand"}) do
         for mask = 1, 15 do
@@ -181,10 +208,10 @@ function Water:addCell(cell)
     add(self.bed, self.quads[top], sx, bedY)
 
     self.surface:setColor(clarity[level], 1, 1, 1)
-    add(self.surface, self.quads["open-01"], sx, sy)
+    add(self.surface, self.quads["open-01"], sx, sy - Water.surfaceLift)
     if depth.mask ~= 0 then
         local shore = ("surface/%s-shore-%02d"):format(depth.bank, depth.mask)
-        add(self.shore, self.quads[shore], sx, sy)
+        add(self.shore, self.quads[shore], sx, sy - Water.surfaceLift)
     end
 end
 
@@ -215,10 +242,11 @@ function Water:draw()
     end
 
     self.shader:send("worldOrigin", {ox, oy})
-    self.shader:send("phase", (love.timer.getTime() % 256) / 256)
+    self.shader:send("phase", (love.timer.getTime() * 1.5 % 256) / 256)
     g.setShader(self.shader)
     g.draw(self.surface)
     g.setShader()
+    g.setColor(0.60, 0.81, 0.76, 0.60)
     g.draw(self.shore)
     g.pop()
 end
