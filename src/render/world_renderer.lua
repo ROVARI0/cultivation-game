@@ -11,12 +11,14 @@ local g = love.graphics
 local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
 local rise = Config.elevationStep
 local bias = 0.035
+local grassSeam = {0.39, 0.64, 0.43}
+local sandSeam = {0.74, 0.60, 0.38}
 local opacity, fadeIn, hold, fadeOut = 0.25, 0.15, 0.10, 0.24
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
-local impactDepth, restDepth = 5, 3
-local pressTime, settleTime, releaseTime = 0.12, 0.14, 0.20
+local impactDepth = 7
+local pressTime, settleTime, releaseTime = 0.055, 0.22, 0.14
 
 local faceSource = [[
     extern vec2 origin;
@@ -28,6 +30,8 @@ local faceSource = [[
     extern float foregroundOnly;
     extern float topShift;
     extern float seamDepth;
+    extern vec2 seamNeighbors;
+    extern vec3 seamColor;
     extern float wallShift;
     extern float wallHeight;
     extern float shoreDrop;
@@ -60,22 +64,21 @@ local faceSource = [[
         vec4 pixel = Texel(tex, uv);
         if (seamDepth > 0.0) {
             float halfDepth = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
-            float rearDistance = d.y + halfDepth;
-            if (abs(d.x) >= halfTile.x || abs(d.y) > halfDepth
-                || rearDistance >= seamDepth) discard;
+            float distance = d.y + halfDepth;
+            float joined = d.x < 0.0 ? seamNeighbors.x : seamNeighbors.y;
+            if (joined < 0.5 || abs(d.x) >= halfTile.x
+                || distance < 0.0 || distance >= seamDepth) discard;
 
-            // Sample inside the grass to avoid repeating the dark tile outline.
-            float inset = min(3.0, max(0.0, halfDepth - d.y - 0.5));
-            vec3 grass = Texel(tex, uv + vec2(0.0, inset * inverseAtlasHeight)).rgb;
-            float shade = smoothstep(0.0, seamDepth, rearDistance);
-            pixel.rgb = grass * mix(vec3(0.86, 0.91, 0.80), vec3(0.78, 0.86, 0.72), shade);
+            // Fill the thin face below a shared edge while the tile is pressed.
+            float shade = mix(0.86, 1.0, distance / seamDepth);
+            pixel = vec4(seamColor * shade, 1.0);
         } else if (topShift > 0.0) {
             // Carry the contact shadow onto the lowered surface, inside the rear edges.
             float halfDepth = halfTile.y * (1.0 - abs(d.x) / halfTile.x);
             float rearDistance = max(0.0, d.y + halfDepth);
             float strength = min(1.0, topShift / 3.0);
             float shadow = strength * (1.0 - smoothstep(0.0, 2.0 + topShift, rearDistance));
-            pixel.rgb *= mix(vec3(1.0), vec3(0.78, 0.86, 0.72), shadow);
+            pixel.rgb *= mix(vec3(1.0), vec3(0.89, 0.95, 0.89), shadow);
         }
         if (shoreDrop >= 0.0) {
             // Use the actual wall coordinates so landings cannot shift the waterline.
@@ -191,6 +194,10 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                     end
 
                     local west, north = chunks:get(x-1, y), chunks:get(x, y-1)
+                    c.seamNeighbors = {
+                        west and west.material ~= "water" and west.height >= z and 1 or 0,
+                        north and north.material ~= "water" and north.height >= z and 1 or 0,
+                    }
                     local rim = (west and west.height < z and 1 or 0)
                         + (north and north.height < z and 2 or 0)
                     local variant = tile.variant
@@ -339,7 +346,7 @@ function Renderer:updateLandingTiles(p, dt, moved)
             if tile.elapsed < pressTime then
                 tile.offset = easeBetween(tile.pressFrom, impactDepth, tile.elapsed, pressTime)
             else
-                tile.offset = easeBetween(impactDepth, restDepth, tile.elapsed - pressTime, settleTime)
+                tile.offset = easeBetween(impactDepth, 0, tile.elapsed - pressTime, settleTime)
             end
         else
             if not tile.releaseFrom then
@@ -349,8 +356,9 @@ function Renderer:updateLandingTiles(p, dt, moved)
             tile.offset = easeBetween(tile.releaseFrom, 0, tile.elapsed, releaseTime)
         end
 
-        if id ~= self.pressedTile and tile.elapsed >= releaseTime then
+        if tile.offset <= 0 then
             self.landingTiles[id] = nil
+            if id == self.pressedTile then self.pressedTile = nil end
         else
             local distance = math.max(math.abs(p.gridX - tile.x), math.abs(p.gridY - tile.y))
             local weight = math.max(0, 1 - 2 * distance)
@@ -503,7 +511,9 @@ function Renderer:drawCell(c, p, foreground)
         shader:send("wallHeight", isTop and rise or (c.z - f.low) * rise)
         shader:send("shoreDrop", f.wet and (c.z - f.low) * rise - Water.surfaceLift or -1)
 
-        if isTop and squash > 0 then
+        if isTop and squash > 0 and (c.seamNeighbors[1] == 1 or c.seamNeighbors[2] == 1) then
+            shader:send("seamNeighbors", c.seamNeighbors)
+            shader:send("seamColor", c.tile.material == "sand" and sandSeam or grassSeam)
             shader:send("topShift", 0)
             shader:send("seamDepth", squash)
             shader:send("levels", {-10000,10000})

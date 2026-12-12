@@ -45,16 +45,17 @@ function Assets.load()
         love.graphics.draw(texture, px, py)
     end
 
-    local function addTree(name)
-        local path = "trees/tree-" .. name
+    local function addTree(name, originX)
+        local path = "trees/" .. name .. "-tree"
         local texture = image(path)
-        local scale = 0.20
+        local scale = 0.22
         local width, height = texture:getDimensions()
         local px, py = reserve(path, math.ceil(width * scale), math.ceil(height * scale),
-            192 * scale, 544 * scale)
+            originX * scale, 677 * scale)
         texture:setFilter("linear", "linear")
         love.graphics.draw(texture, px, py, 0, scale, scale)
         texture:release()
+        return sprites[path]
     end
 
     local straightAlpha = love.graphics.newShader([[
@@ -194,7 +195,12 @@ function Assets.load()
     for _, cactus in ipairs(cactusPlacement) do
         add("cactus/" .. cactus[1], cactus[2], cactus[3], cactus[4])
     end
-    for _, name in ipairs({"small", "medium", "tall"}) do addTree(name) end
+    local pinkTree = addTree("pink", 364)
+    local greenTree = addTree("green", 360)
+    -- Keep the generator's tree IDs so existing worlds keep their tree positions.
+    sprites["trees/tree-small"] = pinkTree
+    sprites["trees/tree-medium"] = greenTree
+    sprites["trees/tree-tall"] = greenTree
     rimShader:release()
     straightAlpha:release()
     love.graphics.setCanvas()
