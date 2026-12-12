@@ -157,9 +157,10 @@ local function sampleTree(seed, x, y, tile)
     if exits < 2 then return end
 
     local roll = hash(seed, x, y, 557) % 100
-    if roll < 22 then return "small" end
-    if roll >= (strength >= 0.58 and 70 or 86) then return "tall" end
-    return "medium"
+    if roll < 8 then return "gold" end
+    if roll < 22 then return "red" end
+    if roll >= (strength >= 0.58 and 70 or 86) then return "pine" end
+    return "green"
 end
 
 function Generator.sample(seed, x, y)

@@ -14,6 +14,7 @@ local bias = 0.035
 local grassSeam = {0.39, 0.64, 0.43}
 local sandSeam = {0.74, 0.60, 0.38}
 local opacity, fadeIn, hold, fadeOut = 0.25, 0.15, 0.10, 0.24
+local treeOpacity, treeFadeIn, treeHold, treeFadeOut = 0.28, 0.12, 0.10, 0.24
 
 -- A tall wall sprite can contain several blocks. Slice it along the
 -- projected elevation boundaries so each block can have its own opacity.
@@ -110,6 +111,29 @@ local actorSource = [[
     }
 ]]
 
+-- Read the atlas once so transparent corners of a canopy never trigger a fade.
+local function buildTreeMasks(atlas, sprites)
+    local masks = {}
+    local data = atlas:newImageData()
+    for name, sprite in pairs(sprites) do
+        if name:sub(1, #"trees/tree-") == "trees/tree-" then
+            local x, y, width, height = sprite.quad:getViewport()
+            local mask = {width = width, height = height, rows = {}}
+            for row = 0, height - 1 do
+                local pixels = {}
+                for column = 0, width - 1 do
+                    local _, _, _, alpha = data:getPixel(x + column, y + row)
+                    pixels[column + 1] = alpha >= 0.35 and "1" or "0"
+                end
+                mask.rows[row + 1] = table.concat(pixels)
+            end
+            masks[sprite] = mask
+        end
+    end
+    data:release()
+    return masks
+end
+
 function Renderer.new()
     local atlas, sprites = Assets.load()
     local actor = g.newCanvas(128, 176, {dpiscale = 1})
@@ -125,6 +149,7 @@ function Renderer.new()
         atlas = atlas, sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
         actor = actor, front = front, composite = composite,
         shader = shader, silhouettes = {},
+        treeMasks = buildTreeMasks(atlas, sprites), treeFades = {},
         landingTiles = {}, water = Water.new(),
         cells = {}, rows = {}, active = {}, changes = {}, nearby = {}, wetBanks = {},
     }, Renderer)
@@ -219,7 +244,9 @@ function Renderer:prepare(chunks, left, top, right, bottom)
                     if tile.cactus then
                         c.prop = self:add("cactus/" .. tile.cactus, c)
                     elseif tile.tree then
-                        c.prop = self:add("trees/tree-" .. tile.tree, c)
+                        local treeName = "trees/tree-" .. tile.tree
+                        c.treeSprite = self.sprites[treeName]
+                        c.prop = self:add(treeName, c)
                     end
                 end
             end
@@ -370,6 +397,74 @@ function Renderer:updateLandingTiles(p, dt, moved)
     end
 end
 
+local function treeOverlapsCharacter(cell, sprite, mask, points, x, y)
+    local left = cell.sx - sprite.originX * sprite.scale
+    local top = cell.sy - sprite.originY * sprite.scale
+    local right = left + mask.width * sprite.scale
+    local bottom = top + mask.height * sprite.scale
+    if x + 36 < left or x - 36 >= right or y + 6 < top or y - 78 >= bottom then
+        return false
+    end
+
+    -- Require a few overlapping body pixels so touching one stray leaf
+    -- or an antialiased outline doesn't reset the fade timer.
+    local hits = 0
+    for _, point in ipairs(points) do
+        local column = math.floor((x + point[1] - left) / sprite.scale)
+        local row = math.floor((y + point[2] - top) / sprite.scale)
+        if column >= 0 and column < mask.width and row >= 0 and row < mask.height
+            and mask.rows[row + 1]:sub(column + 1, column + 1) == "1" then
+            hits = hits + 1
+            if hits >= 4 then return true end
+        end
+    end
+    return false
+end
+
+function Renderer:updateTreeVisibility(p, depth, points, dt)
+    for _, state in pairs(self.treeFades) do
+        state.covering = false
+    end
+
+    local footY = p.y + (self.playerSquash or 0)
+    for _, cell in ipairs(self.nearby) do
+        local sprite = cell.treeSprite
+        local mask = sprite and self.treeMasks[sprite]
+        if mask and cell.x + cell.y > depth + bias
+            and treeOverlapsCharacter(cell, sprite, mask, points, p.x, footY) then
+            local state = self.treeFades[cell.id] or {alpha = 1}
+            state.covering, state.wait = true, treeHold
+            self.treeFades[cell.id] = state
+        end
+    end
+
+    for id, state in pairs(self.treeFades) do
+        local cell = self.cells[id]
+        local sprite = cell and cell.treeSprite
+        if not sprite then
+            self.treeFades[id] = nil
+        else
+            if state.covering then
+                state.alpha = math.max(treeOpacity,
+                    state.alpha - dt * (1 - treeOpacity) / treeFadeIn)
+            elseif state.wait > 0 then
+                state.wait = math.max(0, state.wait - dt)
+            else
+                state.alpha = math.min(1,
+                    state.alpha + dt * (1 - treeOpacity) / treeFadeOut)
+            end
+
+            -- Both the world pass and the character's foreground pass use
+            -- this same batch entry, so the tree is faded consistently.
+            self.batch:setColor(1, 1, 1, state.alpha)
+            self.batch:set(cell.prop, sprite.quad, cell.sx, cell.sy, 0,
+                sprite.scale, sprite.scale, sprite.originX, sprite.originY)
+            if state.alpha >= 1 then self.treeFades[id] = nil end
+        end
+    end
+    self.batch:setColor(1, 1, 1, 1)
+end
+
 function Renderer:updateVisibility(chunks, p, dx, dy, dt)
     local depth = p.gridX+p.gridY
     local marker = landing(chunks, p, dx, dy)
@@ -415,6 +510,8 @@ function Renderer:updateVisibility(chunks, p, dx, dy, dt)
             end
         end
     end
+
+    self:updateTreeVisibility(p, depth, points, dt)
 
     for id, levels in pairs(self.active) do
         local c = self.cells[id]

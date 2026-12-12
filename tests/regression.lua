@@ -54,7 +54,7 @@ local function checkGroves(config, terrain, save, game, player)
             end
         end
     end
-    assert(kinds.small and kinds.medium and kinds.tall and hasPair, "Missing grove variety")
+    assert(kinds.pine and kinds.green and kinds.gold and kinds.red and hasPair, "Missing grove variety")
 
     local index = #snapshot
     for y = 48, -32, -1 do
