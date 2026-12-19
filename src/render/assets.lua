@@ -1,8 +1,9 @@
-local Config = require("src.world.config")
+local Paths = require("src.config.assets")
+local Config = require("src.config.world")
 
-local SmallProps = require("src.world.small_props")
+local SmallProps = require("src.world.props.small_props")
 local Assets = {}
-local root = "assets/terrains/"
+local root = Paths.terrain
 local detailDirectory = root .. "small elements/"
 local function detailPath(spec)
     if spec.path then return root .. spec.path end

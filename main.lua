@@ -12,7 +12,7 @@ local function gameModule(name)
     return assert(fs.load(path))
 end
 table.insert(package.loaders or package.searchers, 2, gameModule)
-local Game = require("src.game")
+local Game = require("src.core.game")
 
 function love.load()
     Game.load()

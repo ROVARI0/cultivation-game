@@ -10,7 +10,7 @@ local function hash(seed, x, y, salt)
     return (value * 69621) % 2147483647
 end
 
-local cfg=require("src.world.config")
+local cfg=require("src.config.world")
 local Projection = require("src.world.projection")
 local CRYSTAL_ODDS = .018
 local views={"front-left","front-center","front-right"}

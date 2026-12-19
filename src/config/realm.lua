@@ -1,0 +1,15 @@
+return {
+    centerX = 1280,
+    centerY = 720,
+    sizeMultiplier = 2,
+    spawnOffset = 352,
+    cameraOffset = 314,
+    triggerRadius = 28,
+    portalDistances = {116, 96, 74, 54, 36},
+    openDuration = 0.10,
+    transitionDuration = 1.15,
+    walkMultiplier = 1.25,
+    runMultiplier = 1.10,
+    sparkleSpeed = 0.5,
+    blink = {minWait = 5, maxWait = 12, close = 0.3, hold = 0.2, open = 0.4},
+}

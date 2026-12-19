@@ -1,0 +1,15 @@
+return {
+    depthBias = 0.035,
+    treeOpacity = 0.48,
+    treeFadeIn = 0.14,
+    treeHold = 0.10,
+    treeFadeOut = 0.28,
+    rootInset = 7,
+    crystalHeight = 14,
+    crystalAmplitude = 4,
+    crystalPeriod = 3,
+    viewWidth = 1424,
+    viewHeight = 800,
+    minZoom = 0.56,
+    maxZoom = 1.16,
+}

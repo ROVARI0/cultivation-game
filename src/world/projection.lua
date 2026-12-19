@@ -1,4 +1,4 @@
-local Config = require("src.world.config")
+local Config = require("src.config.world")
 
 local Projection = {}
 local halfWidth = Config.tileWidth / 2

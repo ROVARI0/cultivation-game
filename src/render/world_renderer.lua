@@ -1,10 +1,9 @@
-local PlayerShadow = require("src.render.player_shadow")
-local Azure = require("src.render.azure_stele")
+local PlayerShadow = require("src.render.effects.player_shadow")
+local Azure = require("src.render.effects.azure_stele")
 local Assets = require("src.render.assets")
-local Sun=require("src.render.sunlight")
+local Sun=require("src.render.effects.sunlight")
 local Projection = require("src.world.projection")
-local Terrain = require("src.world.terrain")
-local Config = require("src.world.config")
+local Config = require("src.config.world")
 
 local Renderer = {}
 Renderer.__index = Renderer
@@ -12,45 +11,14 @@ Renderer.__index = Renderer
 local g = love.graphics
 local hw, hh = Config.tileWidth / 2, Config.tileHeight / 2
 local rise = Config.elevationStep
-local bias = 0.035
-local treeOpacity, treeFadeIn, treeHold, treeFadeOut = 0.48, 0.14, 0.10, 0.28
-local rootInset=7
-local crystalHoverHeight,crystalBobAmplitude,crystalBobPeriod=14,4,3
--- The world already includes the foreground. Insert the actor behind its
--- actual premultiplied color and alpha without drawing that foreground twice.
-local actorSource = [[
-    extern Image foreground;
-    extern vec3 frontTransform;
-
-    vec4 effect(vec4 tint, Image actor, vec2 uv, vec2 pos) {
-        vec4 a = Texel(actor, uv);
-        vec4 f = Texel(foreground, uv * frontTransform.z + frontTransform.xy);
-        return vec4(a.rgb * (1.0 - f.a) + f.rgb * a.a, a.a) * tint;
-    }
-]]
-
--- Read the atlas once so transparent corners of a canopy never trigger a fade.
-local function buildTreeMasks(atlas, sprites)
-    local masks = {}
-    local data = atlas:newImageData()
-    for name, sprite in pairs(sprites) do
-        if sprite.stele or name:sub(1, #"trees/tree-") == "trees/tree-" then
-            local x, y, width, height = sprite.quad:getViewport()
-            local mask = {width = width, height = height, rows = {}}
-            for row = 0, height - 1 do
-                local pixels = {}
-                for column = 0, width - 1 do
-                    local _, _, _, alpha = data:getPixel(x + column, y + row)
-                    pixels[column + 1] = alpha >= 0.35 and "1" or "0"
-                end
-                mask.rows[row + 1] = table.concat(pixels)
-            end
-            masks[sprite] = mask
-        end
-    end
-    data:release()
-    return masks
-end
+local View = require("src.config.render")
+local Character = require("src.render.character_renderer")
+local Occlusion = require("src.render.occlusion")
+local rootInset = View.rootInset
+local crystalHoverHeight = View.crystalHeight
+local crystalBobAmplitude = View.crystalAmplitude
+local crystalBobPeriod = View.crystalPeriod
+Renderer.drawPlayer = Character.draw
 
 -- Keep a transparent guard around moving pixel sprites.
 local function makeDetailTexture(atlas, sprite)
@@ -79,14 +47,7 @@ function Renderer.new()
             sprite.originY = sprite.originY - rootInset
         end
     end
-    local actor = g.newCanvas(128, 176, {dpiscale = 1})
-    actor:setFilter("nearest", "nearest")
-    local front = g.newCanvas(128, 176, {dpiscale = 1})
-    front:setFilter("linear", "linear")
-    local composite = g.newShader(actorSource)
-    composite:send("foreground", front)
-
-
+    local actor, front, composite = Character.newLayers()
     return setmetatable({
 
         sun=Sun.new(), playerShadow=PlayerShadow.new(-1.54,.49,.74,.52),
@@ -95,8 +56,8 @@ function Renderer.new()
         crystalTexture = makeDetailTexture(atlas, sprites["detail/spirit-crystal"]),
         atlas = atlas, sprites = sprites, batch = g.newSpriteBatch(atlas, 16000, "dynamic"),
         actor = actor, front = front, composite = composite,
-        silhouettes={}, treeMasks=buildTreeMasks(atlas,sprites), treeFades={},
-        active={}, nearby={},
+        silhouettes={}, treeMasks=Occlusion.buildTreeMasks(atlas,sprites), treeFades={},
+        nearby={}, shadowCells={}, shadowGround={}, shadowDrawn={},
     },Renderer)
 end
 function Renderer:add(name, cell)
@@ -147,7 +108,7 @@ function Renderer:prepare(chunks, left, top, right, bottom)
 
     self.revision, self.left, self.right = chunks.revision, left, right
     self.top, self.bottom = top, bottom
-    self.cells, self.rows, self.changes, self.nearby = {}, {}, {}, {}
+    self.cells, self.rows, self.nearby = {}, {}, {}
     self.wetBanks, self.hoverCells = {}, {}
     self.batch:clear()
     self.ground:clear()
@@ -212,134 +173,41 @@ function Renderer:prepare(chunks, left, top, right, bottom)
 
     end
 end
--- Cache samples from the opaque pixels of each directional animation frame.
--- The samples select blocks. They never crop the visible fade.
-function Renderer:bodyPoints(p)
-    local clip, frame = p.animationFrame()
-    local frames = self.silhouettes[clip]
-    local scale = clip.scale
-
-    if not frames then
-        frames = {}
-        local data = love.image.newImageData(clip.path)
-        for n, quad in ipairs(clip.frames) do
-            local ox, oy, w, h = quad:getViewport()
-            local points = {}
-            for y = 0, math.floor(h * scale)-1, 2 do
-                for x = 0, math.floor(w * scale)-1, 2 do
-                    local _, _, _, alpha = data:getPixel(
-                        ox+math.floor(x/scale), oy+math.floor(y/scale)
-                    )
-                    if alpha >= 0.4 then
-                        points[#points+1] = {x-clip.footX*scale, y-clip.footY*scale}
-                    end
-                end
-            end
-            -- Include the head and torso, excluding stray hair and foot contact.
-            local body = {}
-            local top = points[1] and points[1][2] or 0
-            for _, point in ipairs(points) do
-                if point[2] >= top * 0.93 and point[2] <= -3
-                    and math.abs(point[1]) <= -top * 0.17 then
-                    body[#body + 1] = point
-                end
-            end
-            points.body = body
-            frames[n] = points
-        end
-        data:release()
-        self.silhouettes[clip] = frames
-    end
-
-    return frames[frame]
-end
-
-local function treeOverlapsCharacter(cell, sprite, mask, points, x, y)
-    local left = cell.sx - sprite.originX * sprite.scale
-    local top = cell.sy - sprite.originY * sprite.scale
-    local right = left + mask.width * sprite.scale
-    local bottom = top + mask.height * sprite.scale
-    if x + 36 < left or x - 36 >= right or y + 6 < top or y - 78 >= bottom then
-        return false
-    end
-
-    -- Require a few overlapping body pixels so touching one stray leaf
-    -- or an antialiased outline doesn't reset the fade timer.
-    local hits = 0
-    for _, point in ipairs(points) do
-        local column = math.floor((x + point[1] - left) / sprite.scale)
-        local row = math.floor((y + point[2] - top) / sprite.scale)
-        if column >= 0 and column < mask.width and row >= 0 and row < mask.height
-            and mask.rows[row + 1]:sub(column + 1, column + 1) == "1" then
-            hits = hits + 1
-            if hits >= 4 then return true end
-        end
-    end
-    return false
-end
-
-function Renderer:updateTreeVisibility(p, depth, points, dt)
-    for _, state in pairs(self.treeFades) do
-        state.covering = false
-    end
-
-    local footY = p.y
-    for _, cell in ipairs(self.nearby) do
-        local sprite = cell.treeSprite or cell.fadeSprite
-        local mask = sprite and self.treeMasks[sprite]
-        if mask and cell.detailDepth > depth + bias
-            and treeOverlapsCharacter(cell, sprite, mask, points, p.x, footY) then
-            local state = self.treeFades[cell.id] or {progress = 0}
-            state.covering, state.wait = true, treeHold
-            self.treeFades[cell.id] = state
-        end
-    end
-
-    for id, state in pairs(self.treeFades) do
-        local cell = self.cells[id]
-        local sprite = cell and (cell.treeSprite or cell.fadeSprite)
-        if not sprite then
-            self.treeFades[id] = nil
-        else
-            if state.covering then
-                state.progress = math.min(1, state.progress + dt / treeFadeIn)
-            else
-                local held = math.min(dt, state.wait)
-                state.wait = state.wait - held
-                state.progress = math.max(0, state.progress - (dt-held) / treeFadeOut)
-            end
-            local t = state.progress
-            state.alpha = 1 - (1-treeOpacity)*t*t*(3-2*t)
-
-            -- Both the world pass and the character's foreground pass use
-            -- this same batch entry, so the tree is faded consistently.
-            self.batch:setColor(1, 1, 1, state.alpha)
-            self.batch:set(cell.prop, sprite.quad, cell.sx, cell.sy, 0,
-                sprite.scale, sprite.scale, sprite.originX, sprite.originY)
-            if state.alpha >= 1 then self.treeFades[id] = nil end
-        end
-    end
-    self.batch:setColor(1, 1, 1, 1)
-end
-
-
-function Renderer:updateVisibility(chunks,p,dx,dy,dt)
+local function groundNear(self,p)
     local depth=p.gridX+p.gridY
-    local ground={}
+    local ground=self.shadowGround
+    for i=#ground,1,-1 do ground[i]=nil end
     for row=math.floor(depth)-7,math.ceil(depth)+8 do
         for _,c in ipairs(self.rows[row] or {}) do
             if math.abs(c.sx-p.x)<260 then ground[#ground+1]=c end
         end
     end
-    self.nearby={}
+    return ground
+end
+
+function Renderer:nearbyObjects(p)
+    local nearby={}
     for _,o in ipairs(self.objects) do
         if math.abs(o.sx-p.x)<175 and math.abs(o.sy-p.y)<240 then
-            self.nearby[#self.nearby+1]=o
+            nearby[#nearby+1]=o
         end
     end
-    self:updateTreeVisibility(p,depth,self:bodyPoints(p),dt)
-    self.changes={}
-    self.playerShadow:prepare(p,ground,self.changes,{})
+    return nearby
+end
+
+function Renderer:updateVisibility(chunks,p,dx,dy,dt)
+    self.nearby=self:nearbyObjects(p)
+    Occlusion.update(self,p,p.gridX+p.gridY,Occlusion.bodyPoints(self,p),dt)
+end
+
+local function shadowFor(self,p,opacity)
+    local cells, drawn = self.shadowCells, self.shadowDrawn
+    for i=#cells,1,-1 do
+        drawn[cells[i].id] = nil
+        cells[i] = nil
+    end
+    self.playerShadow:prepare(p,groundNear(self,p),cells,drawn)
+    for _,cell in ipairs(cells) do self.playerShadow:draw(cell,p,0,opacity) end
 end
 function Renderer:range(first, count)
     if count > 0 then
@@ -348,22 +216,19 @@ function Renderer:range(first, count)
     end
 end
 
-local function drawCrystal(renderer, cell)
+function Renderer:drawCrystal(cell)
     g.setBlendMode("alpha", "premultiplied")
-    g.draw(renderer.crystalTexture, cell.crystalX, cell.crystalY - cell.hoverLift)
+    g.draw(self.crystalTexture, cell.crystalX, cell.crystalY - cell.hoverLift)
     g.setBlendMode("alpha", "alphamultiply")
 end
 
-
-
-function Renderer:draw(p,shadowOpacity)
+function Renderer:draw(p,shadowOpacity,disciples)
     local now = love.timer.getTime()
     if self.azure then self.azure.time = now end
     local cycle = now / crystalBobPeriod
     g.push("all")
     g.setColor(1,1,1,1)
     g.setBlendMode("alpha")
-
 
     g.draw(self.ground)
     g.setShader()
@@ -373,7 +238,8 @@ function Renderer:draw(p,shadowOpacity)
         end
     end
     self.sun:draw(self)
-    for _,c in ipairs(self.changes) do self.playerShadow:draw(c,p,0,shadowOpacity or 1) end
+    shadowFor(self,p,shadowOpacity or 1)
+    for _,npc in ipairs(disciples or {}) do shadowFor(self,npc,1) end
     g.setShader()
     g.setColor(1,1,1,1)
     local first=1
@@ -381,70 +247,10 @@ function Renderer:draw(p,shadowOpacity)
         self:range(first,moving.contact-first+1)
         first=moving.contact+1
         if moving.azurePhase then self.azure:draw(self,moving,false)
-        else drawCrystal(self,moving) end
+        else self:drawCrystal(moving) end
     end
     self:range(first,self.batch:getCount()+1-first)
     self.batch:setDrawRange()
     g.pop()
 end
--- Reuse the same two small canvases for both layers. Props keep their
--- normal depth ordering, including the existing tree fade.
-local function drawLayer(self, p, draw, body, left, top, zoom, x, y, dx, dy)
-    g.push("all")
-    g.setColor(1, 1, 1, 1)
-    g.setBlendMode("alpha")
-    g.setCanvas(self.actor)
-    g.clear(0, 0, 0, 0)
-    g.origin()
-    g.translate(dx, dy)
-    g.scale(zoom)
-    g.translate(-left, -top)
-    draw()
-
-    g.origin()
-    g.translate(-left, -top)
-    g.setCanvas(self.front)
-    g.clear(0,0,0,0)
-    for _,c in ipairs(self.nearby) do
-        if c.hoverLift and c.detailDepth > p.gridX + p.gridY + bias then
-            drawCrystal(self, c)
-        elseif c.prop and (c.detailDepth or c.x+c.y) > p.gridX+p.gridY+bias then
-            if c.azurePhase then self.azure:draw(self,c,true) end
-            self:range(c.prop,1)
-        end
-    end
-
-    self.batch:setDrawRange()
-    g.pop()
-
-    g.push("all")
-    g.origin()
-    g.setColor(1, 1, 1, 1)
-    g.setBlendMode("alpha", "premultiplied")
-    g.setShader(self.composite)
-    g.draw(self.actor, x, y)
-    g.pop()
-end
-
--- The actor canvas is in screen pixels. Keep the foreground mask on the
--- world's pixel grid so its tree and cliff edges follow the terrain.
-function Renderer:drawPlayer(p, camera)
-    local left, top = math.floor(p.x) - 64, math.floor(p.y) - 110
-    local zoom = camera.zoom
-    local width, height = g.getDimensions()
-    local screenX = (left - camera.x) * zoom + width / 2
-    local screenY = (top - camera.y) * zoom + height / 2
-    local x, y = math.floor(screenX), math.floor(screenY)
-    local dx, dy = screenX - x, screenY - y
-
-    -- Invert the fractional screen offset and zoom for mask lookup only.
-    local maskWidth, maskHeight = self.front:getDimensions()
-    self.composite:send("frontTransform", {
-        -dx / (zoom * maskWidth), -dy / (zoom * maskHeight), 1 / zoom
-    })
-
-    -- The ground pass already clipped the shadow to the receiving tiles.
-    drawLayer(self, p, p.drawBody, true, left, top, zoom, x, y, dx, dy)
-end
-
 return Renderer

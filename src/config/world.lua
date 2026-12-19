@@ -1,0 +1,16 @@
+return {
+    tileWidth = 112,
+    tileHeight = 56,
+    elevationStep = 42,
+    chunkSize = 32,
+    seed = 74831,
+    generatorVersion = 15,
+    randomizeNewWorld = true,
+    terrainGap = 2,
+    ridgeStrength = 0.10,
+    regionStrength = 0.13,
+    maxElevation = 6,
+    maxCliffDrop = 3,
+    spawnX = 22,
+    spawnY = 25,
+}

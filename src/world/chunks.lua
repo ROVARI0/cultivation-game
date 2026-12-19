@@ -1,4 +1,4 @@
-local Config = require("src.world.config")
+local Config = require("src.config.world")
 local Generator = require("src.world.generator")
 
 local Chunks = {}
